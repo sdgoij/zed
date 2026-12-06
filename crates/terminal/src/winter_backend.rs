@@ -61,6 +61,20 @@ impl WinterBackend {
         self.engine.clear_saved_screen();
     }
 
+    /// Replaces the selection, in document coordinates.
+    pub(crate) fn set_selection(&mut self, selection: Option<::winter::Selection>) {
+        self.engine.set_selection(selection);
+    }
+
+    pub(crate) fn selection(&self) -> Option<&::winter::Selection> {
+        self.engine.selection()
+    }
+
+    /// Drops the events Winter raises; the alacritty term still drives the UI.
+    pub(crate) fn discard_events(&mut self) {
+        self.engine.take_events(std::time::Instant::now());
+    }
+
     /// Tells the program whether the pane has focus (DECSET 1004).
     pub(crate) fn focus(&mut self, focused: bool) {
         self.engine.focus(focused);

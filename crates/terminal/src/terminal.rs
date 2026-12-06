@@ -2696,6 +2696,7 @@ impl Terminal {
         #[cfg(feature = "winter-backend")]
         if let Some(shadow) = &mut self.winter_shadow {
             shadow.pump();
+            shadow.backend.discard_events();
         }
         let term = self.term.clone();
         let mut terminal = term.lock_unfair();
@@ -2710,6 +2711,9 @@ impl Terminal {
             // engine follows it so its snapshot shows the same rows.
             shadow.backend.scroll_to(display_offset(&terminal) as i32);
         }
+
+        #[cfg(feature = "winter-backend")]
+        self.mirror_selection(&terminal);
 
         self.last_content = self.content_for_display(&mut terminal);
         if self.last_content.grid_lines_change == GridLinesChange::Changed {
@@ -2738,11 +2742,37 @@ impl Terminal {
 
         let bounds = self.last_content.terminal_bounds;
         let mut content = shadow.content(bounds, &self.last_content);
-        content.selection = alacritty.selection;
         content.selection_text = alacritty.selection_text;
         content.last_hovered_word = alacritty.last_hovered_word;
         content.grid_lines_change = alacritty.grid_lines_change;
         content
+    }
+
+    /// Mirrors alacritty's selection into the engine, in document coordinates.
+    ///
+    /// Selection is still edited through the alacritty term — the drag, vi mode
+    /// and semantic expansion all live there — so this copies whatever range it
+    /// settled on rather than re-deriving the gesture.
+    #[cfg(feature = "winter-backend")]
+    fn mirror_selection(&mut self, term: &AlacrittyTerm) {
+        let Some(shadow) = &mut self.winter_shadow else {
+            return;
+        };
+        if shadow.backend.selection().is_none() && term.selection.is_none() {
+            return;
+        }
+
+        let history = shadow.backend.max_scroll();
+        let selection = term
+            .selection
+            .as_ref()
+            .and_then(|selection| selection.to_range(term))
+            .map(|range| ::winter::Selection {
+                anchor: (range.start.column.0 as i32, range.start.line.0 + history),
+                end: (range.end.column.0 as i32, range.end.line.0 + history),
+                block: range.is_block,
+            });
+        shadow.backend.set_selection(selection);
     }
 
     #[cfg(not(feature = "winter-backend"))]
@@ -5316,6 +5346,36 @@ mod tests {
                     winter_cell.point
                 );
             }
+        });
+    }
+
+    /// The selection the frame paints comes from Winter, and the same range
+    /// alacritty recorded.
+    #[cfg(feature = "winter-backend")]
+    #[gpui::test]
+    async fn the_winter_selection_matches_alacritty(cx: &mut TestAppContext) {
+        let (terminal, cx) = init_terminal_test_with_window(cx, b"hello world\r\nsecond line\r\n");
+        cx.run_until_parked();
+
+        cx.update_window_entity(&terminal, |terminal, window, cx| {
+            let selection = Selection {
+                ty: SelectionType::Simple,
+                start: SelectionAnchor {
+                    point: Point { line: 0, column: 0 },
+                    side: SelectionSide::Left,
+                },
+                end: SelectionAnchor {
+                    point: Point { line: 0, column: 4 },
+                    side: SelectionSide::Right,
+                },
+                head: Point { line: 0, column: 4 },
+            };
+            terminal.set_selection(Some(selection));
+            terminal.sync(MouseInputMode::ReportToTerminal, window, cx);
+
+            let alacritty = make_content(&terminal.term.lock_unfair(), &terminal.last_content);
+            assert!(alacritty.selection.is_some());
+            assert_eq!(terminal.last_content.selection, alacritty.selection);
         });
     }
 
