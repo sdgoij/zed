@@ -71,6 +71,11 @@ impl WinterBackend {
         self.engine.selection_text()
     }
 
+    /// A handle that searches the document off the engine's thread.
+    pub(crate) fn search_handle(&mut self) -> ::winter::term_control::SearchHandle {
+        self.engine.search_handle()
+    }
+
     /// Drops the events Winter raises; the alacritty term still drives the UI.
     pub(crate) fn discard_events(&mut self) {
         self.engine.take_events(std::time::Instant::now());

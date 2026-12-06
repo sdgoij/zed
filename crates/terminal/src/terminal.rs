@@ -129,7 +129,47 @@ enum ViMotion {
 
 #[derive(Clone, Debug)]
 pub struct Search {
+    pattern: String,
     search: AlacrittySearch,
+}
+
+/// Runs `pattern` over Winter's document, matching alacritty's smart case.
+///
+/// Winter supplies the joined text and maps a match back to document rows; the
+/// host keeps its own regex, which is where the two search models have to agree.
+#[cfg(feature = "winter-backend")]
+fn search_winter(
+    handle: ::winter::term_control::SearchHandle,
+    pattern: &str,
+    history: i32,
+) -> Vec<Range> {
+    let regex = match regex::RegexBuilder::new(pattern)
+        .case_insensitive(!pattern.chars().any(char::is_uppercase))
+        .build()
+    {
+        Ok(regex) => regex,
+        Err(_) => return Vec::new(),
+    };
+    handle
+        .find_with(|text, from| {
+            regex
+                .find_at(text, from)
+                .map(|hit| (hit.start(), hit.end()))
+        })
+        .into_iter()
+        .map(|hit| {
+            Range::new(
+                Point {
+                    line: hit.start_row - history,
+                    column: hit.start_column.max(0) as usize,
+                },
+                Point {
+                    line: hit.end_row - history,
+                    column: (hit.end_column - 1).max(0) as usize,
+                },
+            )
+        })
+        .collect()
 }
 
 #[derive(Clone, Debug)]
@@ -1695,6 +1735,10 @@ impl WinterShadow {
 
     fn selection_text(&self) -> Option<String> {
         self.backend.borrow_mut().selection_text()
+    }
+
+    fn search_handle(&self) -> ::winter::term_control::SearchHandle {
+        self.backend.borrow_mut().search_handle()
     }
 
     fn content(&mut self, bounds: TerminalBounds, last: &Content) -> Content {
@@ -3314,6 +3358,14 @@ impl Terminal {
     }
 
     pub fn find_matches(&self, searcher: Search, cx: &Context<Self>) -> Task<Vec<Range>> {
+        #[cfg(feature = "winter-backend")]
+        if let Some(shadow) = &self.winter_shadow {
+            let handle = shadow.search_handle();
+            let history = shadow.max_scroll();
+            let pattern = searcher.pattern().to_owned();
+            return cx.background_spawn(async move { search_winter(handle, &pattern, history) });
+        }
+
         let term = self.term.clone();
         cx.background_spawn(async move {
             let term = term.lock();
@@ -5480,6 +5532,30 @@ mod tests {
                 );
             }
         });
+    }
+
+    /// The host regex runs over Winter's text and maps back to the same grid
+    /// points alacritty's search reports.
+    #[cfg(feature = "winter-backend")]
+    #[gpui::test]
+    async fn the_winter_search_matches_alacritty(cx: &mut TestAppContext) {
+        let (terminal, cx) =
+            init_terminal_test_with_window(cx, b"hello world\r\nHello there\r\nworldly\r\n");
+        cx.run_until_parked();
+
+        for pattern in ["world", "Hello", "o.*d", "l+o"] {
+            let (expected, actual) = terminal.update(cx, |terminal, _| {
+                let expected = search_matches(
+                    &terminal.term.lock_unfair(),
+                    Search::new(pattern).expect("a valid pattern"),
+                );
+                let shadow = terminal.winter_shadow.as_ref().expect("a winter shadow");
+                let actual = search_winter(shadow.search_handle(), pattern, shadow.max_scroll());
+                (expected, actual)
+            });
+
+            assert_eq!(actual, expected, "pattern {pattern}");
+        }
     }
 
     #[gpui::test]

@@ -430,10 +430,15 @@ impl ViMotion {
 impl Search {
     pub fn new(search: &str) -> Option<Self> {
         Some(Self {
+            pattern: search.to_owned(),
             search: AlacrittySearch {
                 search: RegexSearch::new(search).ok()?,
             },
         })
+    }
+
+    pub fn pattern(&self) -> &str {
+        &self.pattern
     }
 
     fn into_alacritty(self) -> RegexSearch {
