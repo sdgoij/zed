@@ -3,9 +3,7 @@ mod mappings;
 mod alacritty;
 mod pty_info;
 pub mod terminal_settings;
-#[cfg(feature = "winter-backend")]
 mod winter;
-#[cfg(feature = "winter-backend")]
 mod winter_backend;
 
 #[cfg(not(windows))]
@@ -33,7 +31,7 @@ use serde::{Deserialize, Serialize};
 use settings::Settings;
 use task::{HideStrategy, Shell, ShellKind, SpawnInTerminal};
 use terminal_settings::{AlternateScroll, CursorShape as SettingsCursorShape, TerminalSettings};
-use theme::{ActiveTheme, Theme};
+use theme::Theme;
 use util::{ResultExt as _, paths::PathStyle, truncate_and_trailoff};
 
 #[cfg(unix)]
@@ -64,33 +62,9 @@ use gpui::{
 
 #[cfg(not(windows))]
 use crate::alacritty::current_child_signal_mask;
-#[cfg(not(feature = "winter-backend"))]
-use crate::alacritty::find_from_terminal_point;
-#[cfg(not(feature = "winter-backend"))]
-use crate::alacritty::resize;
-#[cfg(not(feature = "winter-backend"))]
-use crate::alacritty::spawn_event_loop;
 use crate::alacritty::{
-    AlacrittyCell, AlacrittyGridIterator, AlacrittyHyperlink, AlacrittySearch, AlacrittyTerm,
-    AlacrittyTermConfig, AlacrittyTermLock, HyperlinkMatch, OutputParser, PtySender, RegexSearches,
-    append_text_to_term, apply_config, clear_saved_screen, content_text, cursor_blinking,
-    cursor_line, display_only_term_config, full_content_range, history_size, last_non_empty_lines,
-    make_content, new_term, open_pty, palette_color, pty_options, pty_term_config,
-    renderable_cells, screen_lines, search_matches, set_default_cursor_style, shrink_to_used,
-    total_lines, used_lines,
+    AlacrittyCell, AlacrittyHyperlink, HyperlinkMatch, RegexSearches, open_pty, pty_options,
 };
-#[cfg(not(feature = "winter-backend"))]
-use crate::alacritty::{display_offset, scroll_display, scroll_to_point};
-#[cfg(not(feature = "winter-backend"))]
-use crate::alacritty::{
-    selection_text, set_selection as set_term_selection, update_selection as update_term_selection,
-};
-#[cfg(not(feature = "winter-backend"))]
-use crate::alacritty::{
-    toggle_vi_mode as toggle_term_vi_mode, update_selection_to_vi_cursor,
-    update_vi_cursor_for_scroll, vi_goto_point, vi_motion,
-};
-use crate::mappings::colors::to_vte_rgb;
 use crate::mappings::keys::to_esc_str;
 
 /// Process-wide flag set by headless hosts (e.g. the eval CLI) that have no
@@ -139,20 +113,29 @@ enum ViMotion {
     ParagraphDown,
 }
 
-#[cfg(feature = "winter-backend")]
 use crate::alacritty::normalize_hyperlink_match;
 
 #[derive(Clone, Debug)]
 pub struct Search {
     pattern: String,
-    search: AlacrittySearch,
+}
+
+impl Search {
+    pub fn new(pattern: &str) -> Option<Self> {
+        Some(Self {
+            pattern: pattern.to_owned(),
+        })
+    }
+
+    pub fn pattern(&self) -> &str {
+        &self.pattern
+    }
 }
 
 /// Runs `pattern` over Winter's document, matching alacritty's smart case.
 ///
 /// Winter supplies the joined text and maps a match back to document rows; the
 /// host keeps its own regex, which is where the two search models have to agree.
-#[cfg(feature = "winter-backend")]
 fn search_winter(
     handle: ::winter::term_control::SearchHandle,
     pattern: &str,
@@ -187,7 +170,6 @@ fn search_winter(
         .collect()
 }
 
-#[cfg(feature = "winter-backend")]
 fn winter_side(side: SelectionSide) -> ::winter::view::SelectionSide {
     match side {
         SelectionSide::Left => ::winter::view::SelectionSide::Left,
@@ -195,7 +177,6 @@ fn winter_side(side: SelectionSide) -> ::winter::view::SelectionSide {
     }
 }
 
-#[cfg(feature = "winter-backend")]
 fn winter_kind(ty: SelectionType) -> ::winter::view::SelectionKind {
     match ty {
         SelectionType::Simple => ::winter::view::SelectionKind::Simple,
@@ -204,7 +185,6 @@ fn winter_kind(ty: SelectionType) -> ::winter::view::SelectionKind {
     }
 }
 
-#[cfg(feature = "winter-backend")]
 fn winter_vi_motion(motion: ViMotion) -> ::winter::vi::ViMotion {
     use ::winter::vi::ViMotion as Winter;
     match motion {
@@ -228,7 +208,6 @@ fn winter_vi_motion(motion: ViMotion) -> ::winter::vi::ViMotion {
 }
 
 /// Turns the engine's character offsets into the host matcher's signature.
-#[cfg(feature = "winter-backend")]
 fn detect_link_in_line(
     line: &str,
     hovered: usize,
@@ -269,13 +248,6 @@ enum SelectionType {
 }
 
 /// What happened to the pointer, in the shape the Winter encoder takes.
-#[cfg_attr(
-    not(feature = "winter-backend"),
-    allow(
-        dead_code,
-        reason = "mouse encoding stays with Zed without the feature"
-    )
-)]
 #[derive(Clone, Copy, Debug)]
 enum MouseKind {
     Press(MouseButton),
@@ -462,13 +434,11 @@ pub struct Cell {
     cell: AlacrittyCell,
 }
 
-pub struct RenderableCells<'a> {
-    cells: RenderableCellsInner<'a>,
+pub struct RenderableCells {
+    cells: RenderableCellsInner,
 }
 
-enum RenderableCellsInner<'a> {
-    Alacritty(AlacrittyGridIterator<'a>),
-    #[cfg(feature = "winter-backend")]
+enum RenderableCellsInner {
     Owned(std::vec::IntoIter<IndexedCell>),
 }
 
@@ -847,23 +817,8 @@ enum InternalEvent {
     MoveViCursorToPoint(Point),
 }
 
-type ClipboardFormatter = Arc<dyn Fn(&str) -> String + Sync + Send + 'static>;
-type ColorFormatter = Arc<dyn Fn(Rgb) -> String + Sync + Send + 'static>;
-type TextAreaSizeFormatter = Arc<dyn Fn(TerminalBounds) -> String + Sync + Send + 'static>;
-
-#[derive(Clone)]
 pub(crate) enum TerminalBackendEvent {
-    MouseCursorDirty,
-    Title(String),
-    ResetTitle,
-    ClipboardStore(String),
-    ClipboardLoad(ClipboardFormatter),
-    ColorRequest(usize, ColorFormatter),
-    PtyWrite(String),
-    TextAreaSizeRequest(TextAreaSizeFormatter),
-    CursorBlinkingChange,
     Wakeup,
-    Bell,
     Exit,
     ChildExit(ExitStatus),
 }
@@ -871,17 +826,7 @@ pub(crate) enum TerminalBackendEvent {
 impl fmt::Debug for TerminalBackendEvent {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
-            Self::MouseCursorDirty => f.write_str("MouseCursorDirty"),
-            Self::Title(title) => write!(f, "Title({title})"),
-            Self::ResetTitle => f.write_str("ResetTitle"),
-            Self::ClipboardStore(data) => write!(f, "ClipboardStore({data})"),
-            Self::ClipboardLoad(_) => f.write_str("ClipboardLoad"),
-            Self::ColorRequest(index, _) => write!(f, "ColorRequest({index})"),
-            Self::PtyWrite(output) => write!(f, "PtyWrite({output})"),
-            Self::TextAreaSizeRequest(_) => f.write_str("TextAreaSizeRequest"),
-            Self::CursorBlinkingChange => f.write_str("CursorBlinkingChange"),
             Self::Wakeup => f.write_str("Wakeup"),
-            Self::Bell => f.write_str("Bell"),
             Self::Exit => f.write_str("Exit"),
             Self::ChildExit(status) => write!(f, "ChildExit({status})"),
         }
@@ -1144,31 +1089,20 @@ impl TerminalBuilder {
         let scrolling_history = max_scroll_history_lines
             .unwrap_or(DEFAULT_SCROLL_HISTORY_LINES)
             .min(MAX_SCROLL_HISTORY_LINES);
-        let config = display_only_term_config(scrolling_history, cursor_shape);
 
         let (events_tx, events_rx) = unbounded();
-        let term = new_term(
-            &config,
-            terminal_bounds,
-            events_tx.clone(),
-            alternate_scroll,
-            0,
-        );
 
         let terminal = Terminal {
             task: None,
             terminal_type: TerminalType::DisplayOnly,
             subprocess: None,
             completion_tx: None,
-            #[cfg(feature = "winter-backend")]
             winter_shadow: Some(WinterShadow::new_display(
                 terminal_bounds,
                 cursor_shape,
                 alternate_scroll,
             )),
-            term,
-            term_config: config,
-            output_processor: None,
+            scrolling_history,
             output_events_tx: Some(events_tx),
             output_generation: 0,
             title_override: None,
@@ -1354,24 +1288,13 @@ impl TerminalBuilder {
                     .unwrap_or(DEFAULT_SCROLL_HISTORY_LINES)
                     .min(MAX_SCROLL_HISTORY_LINES)
             };
-            let config = pty_term_config(scrolling_history, cursor_shape);
-
-            //Spawn a task so the Alacritty EventLoop (or the subprocess reader) can communicate with us
+            //Spawn a task so the subprocess reader can communicate with us
             //TODO: Remove with a bounded sender which can be dispatched on &self
             let (events_tx, events_rx) = unbounded();
-            //Set up the terminal...
-            let term = new_term(
-                &config,
-                TerminalBounds::default(),
-                events_tx.clone(),
-                alternate_scroll,
-                0,
-            );
 
             // When `no_pty` is set (headless hosts), run the task as a plain
             // subprocess and pump its piped output into the same emulator the
             // PTY path would feed.
-            #[cfg(feature = "winter-backend")]
             let winter_shadow;
             let (terminal_type, subprocess) = if no_pty {
                 let (program, args) = match &shell_params {
@@ -1381,7 +1304,6 @@ impl TerminalBuilder {
                     ),
                     None => (util::shell::get_system_shell(), Vec::new()),
                 };
-                #[cfg(feature = "winter-backend")]
                 let display_shadow = WinterShadow::new_display(
                     TerminalBounds::default(),
                     cursor_shape,
@@ -1392,8 +1314,6 @@ impl TerminalBuilder {
                     args,
                     env.clone(),
                     working_directory.clone(),
-                    term.clone(),
-                    #[cfg(feature = "winter-backend")]
                     display_shadow.queue(),
                     events_tx,
                     &background_executor,
@@ -1409,7 +1329,6 @@ impl TerminalBuilder {
                         });
                     }
                 };
-                #[cfg(feature = "winter-backend")]
                 {
                     winter_shadow = Some(display_shadow);
                 }
@@ -1452,7 +1371,6 @@ impl TerminalBuilder {
                 let pty_info = PtyProcessInfo::new(ProcessIdGetter::from(&pty));
 
                 //And connect them together
-                #[cfg(feature = "winter-backend")]
                 let resources = {
                     let metrics = Arc::new(crate::winter::CellMetrics::default());
                     let (connection, _inject, reader) = crate::winter::ZedConnection::spawn(
@@ -1470,14 +1388,6 @@ impl TerminalBuilder {
                     ));
                     PtyResources::Winter { _reader: reader }
                 };
-                #[cfg(not(feature = "winter-backend"))]
-                let resources = PtyResources::Active(spawn_event_loop(
-                    term.clone(),
-                    events_tx,
-                    pty,
-                    pty_options.drain_on_exit,
-                )?);
-
                 (
                     TerminalType::Pty {
                         resources,
@@ -1493,11 +1403,8 @@ impl TerminalBuilder {
                 terminal_type,
                 subprocess,
                 completion_tx,
-                #[cfg(feature = "winter-backend")]
                 winter_shadow,
-                term,
-                term_config: config,
-                output_processor: None,
+                scrolling_history,
                 output_events_tx: None,
                 output_generation: 0,
                 title_override: terminal_title_override,
@@ -1682,17 +1589,8 @@ impl TerminalBuilder {
 /// Separates retained PTY process metadata from resources needed only while
 /// the terminal is live.
 enum PtyResources {
-    #[cfg_attr(
-        feature = "winter-backend",
-        allow(
-            dead_code,
-            reason = "the alacritty loop is the fallback until the feature is default"
-        )
-    )]
-    Active(PtySender),
     /// A Winter reader owns the pty; dropping the engine closes its command
     /// channel and stops the thread.
-    #[cfg(feature = "winter-backend")]
     Winter {
         _reader: std::thread::JoinHandle<()>,
     },
@@ -1712,7 +1610,6 @@ enum TerminalType {
 /// This is the migration's shadow mode: nothing renders from it yet, so the
 /// alacritty term stays authoritative, but the Winter projection can be
 /// compared against it on every real input (DESIGN-winter.md, phase 1).
-#[cfg(feature = "winter-backend")]
 struct WinterShadow {
     /// The engine behind a cell, because `Terminal::selection_text` reads it
     /// through a shared reference and building the text must stay on demand.
@@ -1726,7 +1623,6 @@ struct WinterShadow {
     alternate_scroll: AlternateScroll,
 }
 
-#[cfg(feature = "winter-backend")]
 impl WinterShadow {
     fn new_display(
         bounds: TerminalBounds,
@@ -2017,13 +1913,10 @@ pub struct Terminal {
     /// subprocess and the task pumping its output into the grid.
     subprocess: Option<SubprocessHandle>,
     completion_tx: Option<Sender<Option<ExitStatus>>>,
-    term: Arc<AlacrittyTermLock>,
-    /// A second emulator fed the bytes a display-only terminal receives, so the
-    /// Winter projection can be compared with alacritty during the migration.
-    #[cfg(feature = "winter-backend")]
+    /// The emulator that owns the cells, selection and scroll.
     winter_shadow: Option<WinterShadow>,
-    term_config: AlacrittyTermConfig,
-    output_processor: Option<OutputParser>,
+    /// The scrollback cap, for deciding when stored cwd offsets are stale.
+    scrolling_history: usize,
     output_events_tx: Option<futures::channel::mpsc::UnboundedSender<PtyEvent>>,
     output_generation: u64,
     events: VecDeque<InternalEvent>,
@@ -2145,54 +2038,7 @@ impl Terminal {
 
     fn process_event(&mut self, event: TerminalBackendEvent, cx: &mut Context<Self>) {
         match event {
-            TerminalBackendEvent::Title(title) => {
-                // ignore default shell program title change as windows always sends those events
-                // and it would end up showing the shell executable path in breadcrumbs
-                #[cfg(windows)]
-                if self
-                    .shell_program
-                    .as_ref()
-                    .map(|e| *e == title)
-                    .unwrap_or(false)
-                {
-                    return;
-                }
-
-                self.breadcrumb_text = title;
-                cx.emit(Event::BreadcrumbsChanged);
-            }
-            TerminalBackendEvent::ResetTitle => {
-                self.breadcrumb_text = String::new();
-                cx.emit(Event::BreadcrumbsChanged);
-            }
-            TerminalBackendEvent::ClipboardStore(data) => {
-                cx.write_to_clipboard(ClipboardItem::new_string(data))
-            }
-            TerminalBackendEvent::ClipboardLoad(format) => {
-                self.write_to_pty(
-                    match &cx.read_from_clipboard().and_then(|item| item.text()) {
-                        // The terminal only supports pasting strings, not images.
-                        Some(text) => format(text),
-                        _ => format(""),
-                    }
-                    .into_bytes(),
-                )
-            }
-            TerminalBackendEvent::PtyWrite(out) => self.write_to_pty(out.into_bytes()),
-            TerminalBackendEvent::TextAreaSizeRequest(format) => {
-                self.write_to_pty(format(self.last_content.terminal_bounds).into_bytes())
-            }
-            TerminalBackendEvent::CursorBlinkingChange => {
-                let blinking = cursor_blinking(&self.term.lock());
-                cx.emit(Event::BlinkChanged(blinking));
-            }
-            TerminalBackendEvent::Bell => {
-                cx.emit(Event::Bell);
-            }
             TerminalBackendEvent::Exit => self.register_task_finished(None, cx),
-            TerminalBackendEvent::MouseCursorDirty => {
-                //NOOP, Handled in render
-            }
             TerminalBackendEvent::Wakeup => {
                 self.detect_init_command_startup_marker();
                 cx.emit(Event::Wakeup);
@@ -2200,20 +2046,6 @@ impl Terminal {
                 if let TerminalType::Pty { info, .. } = &self.terminal_type {
                     info.emit_title_changed_if_changed(cx);
                 }
-            }
-            TerminalBackendEvent::ColorRequest(index, format) => {
-                // It's important that the color request is processed here to retain relative order
-                // with other PTY writes. Otherwise applications might witness out-of-order
-                // responses to requests. For example: An application sending `OSC 11 ; ? ST`
-                // (color request) followed by `CSI c` (request device attributes) would receive
-                // the response to `CSI c` first.
-                // Instead of locking, we could store the colors in `self.last_content`. But then
-                // we might respond with out of date value if a "set color" sequence is immediately
-                // followed by a color request sequence.
-
-                let color = palette_color(&self.term.lock(), index)
-                    .unwrap_or_else(|| to_vte_rgb(get_color_at_index(index, cx.theme().as_ref())));
-                self.write_to_pty(format(color).into_bytes());
             }
             TerminalBackendEvent::ChildExit(exit_status) => {
                 self.register_task_finished(Some(exit_status), cx);
@@ -2225,7 +2057,6 @@ impl Terminal {
     ///
     /// These used to arrive from the alacritty listener; the engine is now the
     /// only emulator, so it is the only event source.
-    #[cfg(feature = "winter-backend")]
     fn handle_winter_event(
         &mut self,
         event: ::winter::term_events::TerminalEvent,
@@ -2271,7 +2102,6 @@ impl Terminal {
     fn process_terminal_event(
         &mut self,
         event: &InternalEvent,
-        term: &mut AlacrittyTerm,
         mode: MouseInputMode,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -2285,20 +2115,10 @@ impl Terminal {
                     self.last_content.terminal_bounds.num_columns() != new_bounds.num_columns();
                 self.last_content.terminal_bounds = new_bounds;
 
-                if let TerminalType::Pty {
-                    resources: PtyResources::Active(pty_tx),
-                    ..
-                } = &self.terminal_type
-                {
-                    pty_tx.resize(new_bounds);
-                }
-                #[cfg(feature = "winter-backend")]
                 if let Some(shadow) = &mut self.winter_shadow {
                     shadow.resize(new_bounds);
                 }
 
-                #[cfg(not(feature = "winter-backend"))]
-                resize(term, new_bounds);
                 if columns_changed {
                     self.reset_cwd_history();
                 }
@@ -2311,9 +2131,6 @@ impl Terminal {
             }
             InternalEvent::Clear => {
                 trace!("Clearing");
-                #[cfg(not(feature = "winter-backend"))]
-                clear_saved_screen(term);
-                #[cfg(feature = "winter-backend")]
                 if let Some(shadow) = &mut self.winter_shadow {
                     shadow.clear_saved_screen();
                 }
@@ -2326,18 +2143,13 @@ impl Terminal {
                 // while the engine's scroll followed alacritty's after the
                 // event loop.
                 self.refresh_hovered_word(mode, window, cx);
-                #[cfg(feature = "winter-backend")]
                 {
                     let page = self.last_content.screen_lines.max(1) as i32;
                     if let Some(shadow) = &mut self.winter_shadow {
                         shadow.scroll(*scroll, page);
                     }
                 }
-                #[cfg(not(feature = "winter-backend"))]
-                scroll_display(term, *scroll);
-
                 if self.vi_mode_enabled {
-                    #[cfg(feature = "winter-backend")]
                     {
                         let lines = self.last_content.terminal_bounds.num_lines() as i32;
                         let extended = match &mut self.winter_shadow {
@@ -2357,24 +2169,11 @@ impl Terminal {
                             cx.emit(Event::SelectionsChanged);
                         }
                     }
-                    #[cfg(not(feature = "winter-backend"))]
-                    {
-                        update_vi_cursor_for_scroll(term, *scroll);
-                        if let Some(selection_head) = update_selection_to_vi_cursor(term) {
-                            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-                            if let Some(selection_text) = selection_text(term) {
-                                cx.write_to_primary(ClipboardItem::new_string(selection_text));
-                            }
-
-                            self.selection_head = Some(selection_head);
-                            cx.emit(Event::SelectionsChanged)
-                        }
-                    }
                 }
             }
             InternalEvent::SetSelection(selection) => {
                 trace!("Setting selection: selection={selection:?}");
-                self.apply_selection(term, selection.as_ref());
+                self.apply_selection(selection.as_ref());
 
                 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
                 if let Some(selection_text) = self.compute_selection_text() {
@@ -2391,10 +2190,10 @@ impl Terminal {
                 let (point, side) = grid_point_and_side(
                     *position,
                     self.last_content.terminal_bounds,
-                    self.current_display_offset(term),
+                    self.current_display_offset(),
                 );
 
-                if self.apply_selection_update(term, point, side) {
+                if self.apply_selection_update(point, side) {
                     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
                     if let Some(selection_text) = self.compute_selection_text() {
                         cx.write_to_primary(ClipboardItem::new_string(selection_text));
@@ -2419,49 +2218,37 @@ impl Terminal {
             }
             InternalEvent::ScrollToPoint(point) => {
                 trace!("Scrolling to point: point={point:?}");
-                #[cfg(feature = "winter-backend")]
                 {
                     let page = self.last_content.screen_lines.max(1) as i32;
                     if let Some(shadow) = &mut self.winter_shadow {
                         shadow.scroll_to_point(point.line, page);
                     }
                 }
-                #[cfg(not(feature = "winter-backend"))]
-                scroll_to_point(term, *point);
                 self.refresh_hovered_word(mode, window, cx);
             }
             InternalEvent::MoveViCursorToPoint(point) => {
                 trace!("Move vi cursor to point: point={point:?}");
-                #[cfg(feature = "winter-backend")]
                 if let Some(shadow) = &mut self.winter_shadow {
                     let display = shadow.current_scroll();
                     shadow.vi_goto_point((point.column as i32, point.line + display));
                 }
-                #[cfg(not(feature = "winter-backend"))]
-                vi_goto_point(term, *point);
                 self.refresh_hovered_word(mode, window, cx);
             }
             InternalEvent::ToggleViMode => {
                 trace!("Toggling vi mode");
                 self.vi_mode_enabled = !self.vi_mode_enabled;
-                #[cfg(feature = "winter-backend")]
                 if let Some(shadow) = &mut self.winter_shadow {
                     shadow.toggle_vi_mode();
                 }
-                #[cfg(not(feature = "winter-backend"))]
-                toggle_term_vi_mode(term);
             }
             InternalEvent::ViMotion(motion) => {
                 trace!("Performing vi motion: motion={motion:?}");
-                #[cfg(feature = "winter-backend")]
                 if let Some(shadow) = &mut self.winter_shadow {
                     shadow.vi_motion(winter_vi_motion(*motion));
                     if shadow.vi_extend_selection().is_some() {
                         cx.emit(Event::SelectionsChanged);
                     }
                 }
-                #[cfg(not(feature = "winter-backend"))]
-                vi_motion(term, *motion);
             }
             InternalEvent::FindHyperlink(position, open) => {
                 trace!("Finding hyperlink at position: position={position:?}, open={open:?}");
@@ -2469,22 +2256,13 @@ impl Terminal {
                 let point = grid_point(
                     *position,
                     self.last_content.terminal_bounds,
-                    self.current_display_offset(term),
+                    self.current_display_offset(),
                 );
 
-                #[cfg(feature = "winter-backend")]
                 let hyperlink = self.winter_hyperlink(point);
-                #[cfg(not(feature = "winter-backend"))]
-                let hyperlink = find_from_terminal_point(
-                    term,
-                    point,
-                    &mut self.hyperlink_regex_searches,
-                    self.path_style,
-                );
-
                 match hyperlink {
                     Some(hyperlink) => {
-                        let history_size = history_size(term);
+                        let history_size = self.winter_history_size();
                         self.process_hyperlink(hyperlink, *open, history_size, cx);
                     }
                     None => {
@@ -2493,9 +2271,7 @@ impl Terminal {
                 }
             }
             InternalEvent::ProcessHyperlink(hyperlink, open) => {
-                // history_size must be read here since process_hyperlink cannot lock term
-                // (sync() already holds the lock when dispatching events)
-                let history_size = history_size(term);
+                let history_size = self.winter_history_size();
                 self.process_hyperlink(hyperlink.clone(), *open, history_size, cx);
             }
         }
@@ -2551,27 +2327,13 @@ impl Terminal {
     }
 
     fn find_hyperlink_at_point(&mut self, point: Point) -> Option<HyperlinkMatch> {
-        #[cfg(feature = "winter-backend")]
-        {
-            self.winter_hyperlink(point)
-        }
-        #[cfg(not(feature = "winter-backend"))]
-        {
-            let term_lock = self.term.lock();
-            find_from_terminal_point(
-                &term_lock,
-                point,
-                &mut self.hyperlink_regex_searches,
-                self.path_style,
-            )
-        }
+        self.winter_hyperlink(point)
     }
 
     /// The hyperlink or path under a grid point, from the engine.
     ///
     /// The engine owns the text and the coordinate mapping; the host matcher
     /// runs Zed's URL and path regexes over it.
-    #[cfg(feature = "winter-backend")]
     fn winter_hyperlink(&mut self, point: Point) -> Option<HyperlinkMatch> {
         let display = self.last_content.display_offset as i32;
         let cell = (point.column as i32, point.line + display);
@@ -2649,13 +2411,9 @@ impl Terminal {
     }
 
     pub fn set_cursor_shape(&mut self, cursor_shape: SettingsCursorShape) {
-        set_default_cursor_style(&mut self.term_config, cursor_shape);
-        #[cfg(feature = "winter-backend")]
         if let Some(shadow) = &mut self.winter_shadow {
             shadow.set_default_cursor_style(cursor_shape);
-            return;
         }
-        apply_config(&self.term, &self.term_config);
     }
 
     /// Normalizes line endings so text captured outside a PTY starts each line at column zero.
@@ -2664,30 +2422,15 @@ impl Terminal {
     pub fn write_output(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
         let mut previous_byte_was_cr = false;
         let converted = convert_lf_to_crlf(bytes, &mut previous_byte_was_cr);
-        #[cfg(feature = "winter-backend")]
-        {
-            if let Some(shadow) = &mut self.winter_shadow {
-                shadow.feed(&converted);
-            } else {
-                let mut term = self.term.lock();
-                self.output_processor
-                    .get_or_insert_with(OutputParser::new)
-                    .advance(&mut term, &converted);
-            }
-            let events = match &mut self.winter_shadow {
-                Some(shadow) => shadow.take_events(),
-                None => Vec::new(),
-            };
-            for event in events {
-                self.handle_winter_event(event, cx);
-            }
+        if let Some(shadow) = &mut self.winter_shadow {
+            shadow.feed(&converted);
         }
-        #[cfg(not(feature = "winter-backend"))]
-        {
-            let mut term = self.term.lock();
-            self.output_processor
-                .get_or_insert_with(OutputParser::new)
-                .advance(&mut term, &converted);
+        let events = match &mut self.winter_shadow {
+            Some(shadow) => shadow.take_events(),
+            None => Vec::new(),
+        };
+        for event in events {
+            self.handle_winter_event(event, cx);
         }
         self.detect_init_command_startup_marker();
         cx.emit(Event::Wakeup);
@@ -2706,21 +2449,9 @@ impl Terminal {
         };
         let bounds = self.last_content.terminal_bounds;
         self.output_generation = generation;
-        #[cfg(not(feature = "winter-backend"))]
-        {
-            self.term = new_term(
-                &self.term_config,
-                bounds,
-                _events_tx.clone(),
-                self.template.alternate_scroll,
-                generation,
-            );
-        }
-        #[cfg(feature = "winter-backend")]
         if let Some(shadow) = &mut self.winter_shadow {
             shadow.reset(bounds);
         }
-        self.output_processor = None;
         // The new emulator already has the latest requested size; older resizes can truncate it.
         self.events.clear();
         self.last_content = Content {
@@ -2745,13 +2476,10 @@ impl Terminal {
         self.cwd_history.clear();
         self.pending_cwd_boundary = None;
         self.write_output(bytes, cx);
-        #[cfg(feature = "winter-backend")]
-        let blinking = match &self.winter_shadow {
-            Some(shadow) => shadow.cursor_blinking(),
-            None => cursor_blinking(&self.term.lock()),
-        };
-        #[cfg(not(feature = "winter-backend"))]
-        let blinking = cursor_blinking(&self.term.lock());
+        let blinking = self
+            .winter_shadow
+            .as_ref()
+            .is_some_and(|shadow| shadow.cursor_blinking());
         cx.emit(Event::BlinkChanged(blinking));
         cx.emit(Event::BreadcrumbsChanged);
         cx.emit(Event::NewNavigationTarget(None));
@@ -2760,27 +2488,22 @@ impl Terminal {
     }
 
     pub fn total_lines(&self) -> usize {
-        #[cfg(feature = "winter-backend")]
-        if let Some(shadow) = &self.winter_shadow {
-            return shadow.total_lines();
-        }
-        total_lines(&self.term.lock_unfair())
+        self.winter_shadow
+            .as_ref()
+            .map_or(0, WinterShadow::total_lines)
     }
 
     pub fn viewport_lines(&self) -> usize {
-        #[cfg(feature = "winter-backend")]
-        if let Some(shadow) = &self.winter_shadow {
-            return shadow.screen_lines();
-        }
-        screen_lines(&self.term.lock_unfair())
+        self.winter_shadow
+            .as_ref()
+            .map_or(0, WinterShadow::screen_lines)
     }
 
     pub fn used_lines(&self) -> usize {
-        #[cfg(feature = "winter-backend")]
         if self.winter_shadow.is_some() {
             return used_lines_from_content(&self.last_content);
         }
-        used_lines(&self.term.lock_unfair())
+        0
     }
 
     //To test:
@@ -2813,29 +2536,18 @@ impl Terminal {
     }
 
     pub fn select_all(&mut self) {
-        #[cfg(feature = "winter-backend")]
-        if self.winter_shadow.is_some() {
-            let range = {
-                let content = &self.last_content;
-                let history = content.total_lines.saturating_sub(content.screen_lines) as i32;
-                Range::new(
-                    Point {
-                        line: -history,
-                        column: 0,
-                    },
-                    Point {
-                        line: content.screen_lines.saturating_sub(1) as i32,
-                        column: content.columns.saturating_sub(1),
-                    },
-                )
-            };
-            self.set_selection(Some(Selection::simple_range(range)));
-            return;
-        }
-
-        let term = self.term.lock();
-        let range = full_content_range(&term);
-        drop(term);
+        let content = &self.last_content;
+        let history = content.total_lines.saturating_sub(content.screen_lines) as i32;
+        let range = Range::new(
+            Point {
+                line: -history,
+                column: 0,
+            },
+            Point {
+                line: content.screen_lines.saturating_sub(1) as i32,
+                column: content.columns.saturating_sub(1),
+            },
+        );
         self.set_selection(Some(Selection::simple_range(range)));
     }
 
@@ -2853,12 +2565,9 @@ impl Terminal {
     }
 
     pub fn shrink_to_used(&mut self) {
-        #[cfg(feature = "winter-backend")]
         if let Some(shadow) = &mut self.winter_shadow {
             shadow.shrink_to_used();
-            return;
         }
-        shrink_to_used(&mut self.term.lock());
     }
 
     pub fn scroll_line_up(&mut self) {
@@ -2943,27 +2652,11 @@ impl Terminal {
     fn write_to_pty(&mut self, input: impl Into<Cow<'static, [u8]>>) {
         let input = input.into();
         self.log_pty_write(input.to_vec());
-        #[cfg(feature = "winter-backend")]
         if let TerminalType::Pty { resources, .. } = &self.terminal_type
             && !matches!(resources, PtyResources::Released)
             && let Some(shadow) = &mut self.winter_shadow
         {
             shadow.write_bytes(&input);
-            return;
-        }
-        if let TerminalType::Pty {
-            resources: PtyResources::Active(pty_tx),
-            ..
-        } = &self.terminal_type
-        {
-            if log::log_enabled!(log::Level::Debug) {
-                if let Ok(str) = str::from_utf8(&input) {
-                    log::debug!("Writing to PTY: {:?}", str);
-                } else {
-                    log::debug!("Writing to PTY: {:?}", input);
-                }
-            }
-            pty_tx.notify(input);
         }
     }
 
@@ -3013,27 +2706,12 @@ impl Terminal {
             return;
         };
 
-        let has_marker = {
-            #[cfg(feature = "winter-backend")]
-            if let Some(shadow) = &self.winter_shadow {
-                shadow
-                    .last_non_empty_lines(INIT_COMMAND_STARTUP_MARKER_SEARCH_LINES)
-                    .iter()
-                    .any(|line| line.contains(marker))
-            } else {
-                let term = self.term.lock_unfair();
-                last_non_empty_lines(&term, INIT_COMMAND_STARTUP_MARKER_SEARCH_LINES)
-                    .iter()
-                    .any(|line| line.contains(marker))
-            }
-            #[cfg(not(feature = "winter-backend"))]
-            {
-                let term = self.term.lock_unfair();
-                last_non_empty_lines(&term, INIT_COMMAND_STARTUP_MARKER_SEARCH_LINES)
-                    .iter()
-                    .any(|line| line.contains(marker))
-            }
-        };
+        let has_marker = self.winter_shadow.as_ref().is_some_and(|shadow| {
+            shadow
+                .last_non_empty_lines(INIT_COMMAND_STARTUP_MARKER_SEARCH_LINES)
+                .iter()
+                .any(|line| line.contains(marker))
+        });
 
         if has_marker {
             self.complete_init_command_startup_handshake();
@@ -3080,22 +2758,11 @@ impl Terminal {
     }
 
     fn clear_for_init_command(&mut self, cx: &mut Context<Self>) {
-        #[cfg(feature = "winter-backend")]
-        if self.winter_shadow.is_some() {
-            let content = {
-                let shadow = self.winter_shadow.as_mut().expect("checked above");
-                shadow.clear_saved_screen();
-                shadow.content(self.last_content.terminal_bounds, &self.last_content)
-            };
-            self.last_content = content;
-            self.reset_cwd_history();
-            cx.emit(Event::Wakeup);
-            return;
+        if let Some(shadow) = &mut self.winter_shadow {
+            shadow.clear_saved_screen();
+            self.last_content =
+                shadow.content(self.last_content.terminal_bounds, &self.last_content);
         }
-        let mut term = self.term.lock_unfair();
-        clear_saved_screen(&mut term);
-        self.last_content = make_content(&term, &self.last_content);
-        drop(term);
         self.reset_cwd_history();
         cx.emit(Event::Wakeup);
     }
@@ -3105,23 +2772,8 @@ impl Terminal {
     /// selection.
     fn note_input(&mut self, input: &[u8]) {
         if !self.is_remote_terminal && input.contains(&b'\r') {
-            #[cfg(feature = "winter-backend")]
             if let Some(shadow) = &self.winter_shadow {
                 self.pending_cwd_boundary = Some(shadow.cursor_document_row());
-            } else {
-                let term = self.term.lock_unfair();
-                self.pending_cwd_boundary = Some(Self::scrollback_position(
-                    cursor_line(&term),
-                    history_size(&term),
-                ));
-            }
-            #[cfg(not(feature = "winter-backend"))]
-            {
-                let term = self.term.lock_unfair();
-                self.pending_cwd_boundary = Some(Self::scrollback_position(
-                    cursor_line(&term),
-                    history_size(&term),
-                ));
             }
         }
 
@@ -3139,7 +2791,6 @@ impl Terminal {
 
     /// Sends a keystroke the engine encodes, keeping the bookkeeping `input`
     /// does for the bytes the old encoder would have produced.
-    #[cfg(feature = "winter-backend")]
     fn send_key(&mut self, event: &::winter::input::Event, encoded: &[u8]) {
         self.keyboard_input_sent = true;
         self.complete_init_command_startup_handshake();
@@ -3154,7 +2805,6 @@ impl Terminal {
     ///
     /// The engine reports one wheel notch per event, so a multi-line turn is
     /// sent once per line, the way the old encoder repeated it.
-    #[cfg(feature = "winter-backend")]
     fn write_mouse_report(
         &mut self,
         point: Point,
@@ -3190,19 +2840,7 @@ impl Terminal {
         }
     }
 
-    #[cfg(not(feature = "winter-backend"))]
-    fn write_mouse_report(
-        &mut self,
-        _point: Point,
-        _kind: MouseKind,
-        _modifiers: Modifiers,
-        encoded: Vec<u8>,
-    ) {
-        self.write_to_pty(encoded);
-    }
-
     /// Turns a wheel turn on the alternate screen into cursor keys.
-    #[cfg(feature = "winter-backend")]
     fn write_alternate_scroll(&mut self, point: Point, lines: i32, modifiers: Modifiers) {
         if self.winter_shadow.is_none() {
             self.write_to_pty(alt_scroll(lines));
@@ -3240,11 +2878,6 @@ impl Terminal {
             encoded.extend_from_slice(&[0x1b, intro, final_byte]);
         }
         self.log_pty_write(encoded);
-    }
-
-    #[cfg(not(feature = "winter-backend"))]
-    fn write_alternate_scroll(&mut self, _point: Point, lines: i32, _modifiers: Modifiers) {
-        self.write_to_pty(alt_scroll(lines));
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -3298,16 +2931,6 @@ impl Terminal {
         };
 
         if let Some(motion) = motion {
-            #[cfg(not(feature = "winter-backend"))]
-            {
-                let cursor = self.last_content.cursor.point;
-                let cursor_pos = GpuiPoint {
-                    x: cursor.column as f32 * self.last_content.terminal_bounds.cell_width,
-                    y: cursor.line as f32 * self.last_content.terminal_bounds.line_height,
-                };
-                self.events
-                    .push_back(InternalEvent::UpdateSelection(cursor_pos));
-            }
             self.events.push_back(InternalEvent::ViMotion(motion));
             return;
         }
@@ -3335,32 +2958,14 @@ impl Terminal {
 
         match key.as_ref() {
             "v" => {
-                #[cfg(feature = "winter-backend")]
                 if let Some(shadow) = &mut self.winter_shadow {
                     shadow.vi_start_selection(::winter::view::SelectionKind::Simple);
-                }
-                #[cfg(not(feature = "winter-backend"))]
-                {
-                    let point = self.last_content.cursor.point;
-                    let selection =
-                        Selection::new(SelectionType::Simple, point, SelectionSide::Right);
-                    self.events
-                        .push_back(InternalEvent::SetSelection(Some(selection)));
                 }
             }
 
             "V" => {
-                #[cfg(feature = "winter-backend")]
                 if let Some(shadow) = &mut self.winter_shadow {
                     shadow.vi_start_selection(::winter::view::SelectionKind::Line);
-                }
-                #[cfg(not(feature = "winter-backend"))]
-                {
-                    let point = self.last_content.cursor.point;
-                    let selection =
-                        Selection::new(SelectionType::Lines, point, SelectionSide::Right);
-                    self.events
-                        .push_back(InternalEvent::SetSelection(Some(selection)));
                 }
             }
 
@@ -3394,7 +2999,6 @@ impl Terminal {
         // The engine encodes the keys its vocabulary covers; a key it cannot
         // spell, or one whose encoding Zed deliberately differs on, falls back
         // to the bytes above.
-        #[cfg(feature = "winter-backend")]
         if self.winter_shadow.is_some()
             && let Some(event) = crate::winter_backend::key_event(keystroke)
         {
@@ -3423,7 +3027,6 @@ impl Terminal {
     pub fn paste(&mut self, text: &str) {
         // The engine filters the text (control codes, line endings) and adds
         // the bracket frame; move the same bookkeeping `input` would do.
-        #[cfg(feature = "winter-backend")]
         if self.winter_shadow.is_some() {
             let bytes = match self.winter_shadow.as_mut() {
                 Some(shadow) => shadow.paste(text),
@@ -3446,7 +3049,6 @@ impl Terminal {
     }
 
     pub fn sync(&mut self, mode: MouseInputMode, window: &mut Window, cx: &mut Context<Self>) {
-        #[cfg(feature = "winter-backend")]
         let winter_events = match &mut self.winter_shadow {
             Some(shadow) => {
                 shadow.pump();
@@ -3454,18 +3056,15 @@ impl Terminal {
             }
             None => Vec::new(),
         };
-        #[cfg(feature = "winter-backend")]
         for event in winter_events {
             self.handle_winter_event(event, cx);
         }
-        let term = self.term.clone();
-        let mut terminal = term.lock_unfair();
         //Note that the ordering of events matters for event processing
         while let Some(e) = self.events.pop_front() {
-            self.process_terminal_event(&e, &mut terminal, mode, window, cx)
+            self.process_terminal_event(&e, mode, window, cx)
         }
 
-        self.last_content = self.content_for_display(&mut terminal);
+        self.last_content = self.content_for_display();
         if self.last_content.grid_lines_change == GridLinesChange::Changed {
             debug_assert!(self.last_content.last_hovered_word.is_none());
             self.refresh_hovered_word(mode, window, cx);
@@ -3480,27 +3079,18 @@ impl Terminal {
 
     /// The content the next frame paints, built entirely from the engine's
     /// snapshot (cells, cursor, modes and selection).
-    #[cfg(feature = "winter-backend")]
-    fn content_for_display(&mut self, term: &mut AlacrittyTerm) -> Content {
-        let Some(shadow) = &mut self.winter_shadow else {
-            return make_content(term, &self.last_content);
-        };
-
-        shadow.content(self.last_content.terminal_bounds, &self.last_content)
-    }
-
-    /// Applies the selection to the emulator that owns it.
-    fn apply_selection(&mut self, term: &mut AlacrittyTerm, selection: Option<&Selection>) {
-        #[cfg(not(feature = "winter-backend"))]
-        set_term_selection(term, selection);
-        #[cfg(feature = "winter-backend")]
-        {
-            let _ = term;
-            self.apply_winter_selection(selection);
+    fn content_for_display(&mut self) -> Content {
+        match &mut self.winter_shadow {
+            Some(shadow) => shadow.content(self.last_content.terminal_bounds, &self.last_content),
+            None => Content::default(),
         }
     }
 
-    #[cfg(feature = "winter-backend")]
+    /// Applies the selection to the emulator that owns it.
+    fn apply_selection(&mut self, selection: Option<&Selection>) {
+        self.apply_winter_selection(selection);
+    }
+
     fn apply_winter_selection(&mut self, selection: Option<&Selection>) {
         let display = {
             let Some(shadow) = self.winter_shadow.as_ref() else {
@@ -3530,26 +3120,11 @@ impl Terminal {
         }
     }
 
-    /// Extends the selection to a grid point in the alacritty term and the
-    /// engine's gesture.
-    fn apply_selection_update(
-        &mut self,
-        term: &mut AlacrittyTerm,
-        point: Point,
-        side: SelectionSide,
-    ) -> bool {
-        #[cfg(not(feature = "winter-backend"))]
-        {
-            update_term_selection(term, point, side)
-        }
-        #[cfg(feature = "winter-backend")]
-        {
-            let _ = term;
-            self.update_winter_selection(point, side)
-        }
+    /// Extends the selection to a grid point in the engine's gesture.
+    fn apply_selection_update(&mut self, point: Point, side: SelectionSide) -> bool {
+        self.update_winter_selection(point, side)
     }
 
-    #[cfg(feature = "winter-backend")]
     fn update_winter_selection(&mut self, point: Point, side: SelectionSide) -> bool {
         let display = {
             let Some(shadow) = self.winter_shadow.as_ref() else {
@@ -3568,80 +3143,46 @@ impl Terminal {
     }
 
     /// The text of whatever selection is current.
-    #[cfg(feature = "winter-backend")]
     fn compute_selection_text(&self) -> Option<String> {
         self.winter_shadow.as_ref()?.selection_text()
-    }
-
-    #[cfg(not(feature = "winter-backend"))]
-    fn compute_selection_text(&self) -> Option<String> {
-        selection_text(&self.term.lock_unfair())
-    }
-
-    #[cfg(not(feature = "winter-backend"))]
-    fn content_for_display(&mut self, term: &mut AlacrittyTerm) -> Content {
-        make_content(term, &self.last_content)
     }
 
     /// The content the next frame would paint, for tests that inspect it
     /// without driving a window.
     #[cfg(test)]
     fn projected_content(&mut self) -> Content {
-        let term = self.term.clone();
-        let mut term = term.lock();
-        self.content_for_display(&mut term)
+        self.content_for_display()
     }
 
-    pub fn with_renderable_cells<R>(&self, f: impl for<'a> FnOnce(RenderableCells<'a>) -> R) -> R {
-        #[cfg(feature = "winter-backend")]
-        if self.winter_shadow.is_some() {
-            return f(RenderableCells::from_owned(self.last_content.cells.clone()));
-        }
-        let term = self.term.lock_unfair();
-        f(renderable_cells(&term))
+    pub fn with_renderable_cells<R>(&self, f: impl FnOnce(RenderableCells) -> R) -> R {
+        f(RenderableCells::from_owned(self.last_content.cells.clone()))
     }
 
     pub fn get_content(&self) -> String {
-        #[cfg(feature = "winter-backend")]
-        if let Some(shadow) = &self.winter_shadow {
-            return shadow.content_text();
-        }
-        let term = self.term.lock_unfair();
-        content_text(&term)
+        self.winter_shadow
+            .as_ref()
+            .map_or_else(String::new, WinterShadow::content_text)
     }
 
     pub fn last_n_non_empty_lines(&self, n: usize) -> Vec<String> {
-        #[cfg(feature = "winter-backend")]
-        if let Some(shadow) = &self.winter_shadow {
-            return shadow.last_non_empty_lines(n);
-        }
-        let terminal = self.term.lock_unfair();
-        last_non_empty_lines(&terminal, n)
+        self.winter_shadow
+            .as_ref()
+            .map_or_else(Vec::new, |shadow| shadow.last_non_empty_lines(n))
     }
 
     pub fn focus_in(&mut self) {
-        #[cfg(feature = "winter-backend")]
-        if let Some(shadow) = &mut self.winter_shadow {
-            if let Some(bytes) = shadow.focus(true) {
-                self.log_pty_write(bytes.into_bytes());
-            }
-            return;
-        }
-        if self.last_content.mode.contains(Modes::FOCUS_IN_OUT) {
-            self.write_to_pty("\x1b[I".as_bytes());
+        if let Some(shadow) = &mut self.winter_shadow
+            && let Some(bytes) = shadow.focus(true)
+        {
+            self.log_pty_write(bytes.into_bytes());
         }
     }
 
     pub fn focus_out(&mut self) {
-        #[cfg(feature = "winter-backend")]
-        if let Some(shadow) = &mut self.winter_shadow {
-            if let Some(bytes) = shadow.focus(false) {
-                self.log_pty_write(bytes.into_bytes());
-            }
-            return;
-        }
-        if self.last_content.mode.contains(Modes::FOCUS_IN_OUT) {
-            self.write_to_pty("\x1b[O".as_bytes());
+        if let Some(shadow) = &mut self.winter_shadow
+            && let Some(bytes) = shadow.focus(false)
+        {
+            self.log_pty_write(bytes.into_bytes());
         }
     }
 
@@ -3662,24 +3203,24 @@ impl Terminal {
         }
     }
 
-    fn mouse_mode(&self, shift: bool, mode: MouseInputMode) -> bool {
+    pub fn mouse_mode(&self, shift: bool, mode: MouseInputMode) -> bool {
         mode == MouseInputMode::ReportToTerminal
             && self.last_content.mode.intersects(Modes::MOUSE_MODE)
             && !shift
     }
 
-    /// Rows scrolled up from the live screen, from the engine when it owns the
-    /// view.
-    #[cfg(feature = "winter-backend")]
-    fn current_display_offset(&self, _term: &AlacrittyTerm) -> usize {
+    /// Rows scrolled up from the live screen.
+    fn current_display_offset(&self) -> usize {
         self.winter_shadow
             .as_ref()
             .map_or(0, |shadow| shadow.current_scroll().max(0) as usize)
     }
 
-    #[cfg(not(feature = "winter-backend"))]
-    fn current_display_offset(&self, term: &AlacrittyTerm) -> usize {
-        display_offset(term)
+    /// The number of scrollback rows, for the cwd history's positions.
+    fn winter_history_size(&self) -> usize {
+        self.winter_shadow
+            .as_ref()
+            .map_or(0, |shadow| shadow.max_scroll().max(0) as usize)
     }
 
     fn can_open_links(&self, shift: bool, mode: MouseInputMode, cx: &App) -> bool {
@@ -4110,19 +3651,13 @@ impl Terminal {
     }
 
     pub fn find_matches(&self, searcher: Search, cx: &Context<Self>) -> Task<Vec<Range>> {
-        #[cfg(feature = "winter-backend")]
-        if let Some(shadow) = &self.winter_shadow {
-            let handle = shadow.search_handle();
-            let history = shadow.max_scroll();
-            let pattern = searcher.pattern().to_owned();
-            return cx.background_spawn(async move { search_winter(handle, &pattern, history) });
-        }
-
-        let term = self.term.clone();
-        cx.background_spawn(async move {
-            let term = term.lock();
-            search_matches(&term, searcher)
-        })
+        let Some(shadow) = &self.winter_shadow else {
+            return Task::ready(Vec::new());
+        };
+        let handle = shadow.search_handle();
+        let history = shadow.max_scroll();
+        let pattern = searcher.pattern().to_owned();
+        cx.background_spawn(async move { search_winter(handle, &pattern, history) })
     }
 
     pub fn working_directory(&self) -> Option<PathBuf> {
@@ -4171,12 +3706,9 @@ impl Terminal {
         }
 
         let scrollback_position = self.pending_cwd_boundary.take().unwrap_or_else(|| {
-            #[cfg(feature = "winter-backend")]
-            if let Some(shadow) = &self.winter_shadow {
-                return shadow.cursor_document_row();
-            }
-            let term = self.term.lock_unfair();
-            Self::scrollback_position(cursor_line(&term), history_size(&term))
+            self.winter_shadow
+                .as_ref()
+                .map_or(0, WinterShadow::cursor_document_row)
         });
         self.cwd_history.push(CwdHistoryEntry {
             scrollback_position,
@@ -4202,7 +3734,7 @@ impl Terminal {
         // `history_size`, so stored row offsets no longer identify their original lines.
         if self.is_remote_terminal
             || self.cwd_history.is_empty()
-            || history_size >= self.term_config.scrolling_history
+            || history_size >= self.scrolling_history
         {
             return self.working_directory();
         }
@@ -4314,18 +3846,12 @@ impl Terminal {
         let info = info.clone();
         let released = std::mem::replace(resources, PtyResources::Released);
 
-        // The terminal is retained past the command, so drop the parse buffer's
-        // reservation; `write_output` builds a new one if it is called again.
-        self.output_processor = None;
-
         match released {
             PtyResources::Released => return,
-            #[cfg(feature = "winter-backend")]
             PtyResources::Winter { .. } => {
                 // The reader exits when the child does; keep the engine so the
                 // final screen survives for viewing.
             }
-            PtyResources::Active(pty_tx) => pty_tx.shutdown(),
         }
 
         info.terminate_child_process();
@@ -4423,27 +3949,13 @@ impl Terminal {
         let hide = task.spawned_task.hide;
 
         if !lines_to_show.is_empty() {
-            #[cfg(feature = "winter-backend")]
-            if self.winter_shadow.is_some() {
-                let mut bytes = Vec::new();
-                for line in &lines_to_show {
-                    bytes.extend_from_slice(b"\r\n");
-                    bytes.extend_from_slice(line.as_bytes());
-                }
+            let mut bytes = Vec::new();
+            for line in &lines_to_show {
                 bytes.extend_from_slice(b"\r\n");
-                self.write_output(&bytes, cx);
-            } else {
-                // SAFETY: the invocation happens on non `TaskStatus::Running` tasks, once,
-                // after either `AlacTermEvent::Exit` or `AlacTermEvent::ChildExit` events that are spawned
-                // when Zed task finishes and no more output is made.
-                // After the task summary is output once, no more text is appended to the terminal.
-                unsafe { append_text_to_term(&mut self.term.lock(), &lines_to_show) };
+                bytes.extend_from_slice(line.as_bytes());
             }
-            #[cfg(not(feature = "winter-backend"))]
-            // SAFETY: as above.
-            unsafe {
-                append_text_to_term(&mut self.term.lock(), &lines_to_show)
-            };
+            bytes.extend_from_slice(b"\r\n");
+            self.write_output(&bytes, cx);
         }
 
         match hide {
@@ -4526,7 +4038,6 @@ fn task_summary(task: &TaskState, exit_status: Option<ExitStatus>) -> (bool, Str
 
 /// The rows a display-only terminal's content occupies, from the projected
 /// screen: the history plus the last occupied row at or below the cursor.
-#[cfg(feature = "winter-backend")]
 fn used_lines_from_content(content: &Content) -> usize {
     if content.mode.contains(Modes::ALT_SCREEN) {
         return content.total_lines;
@@ -4590,8 +4101,7 @@ fn spawn_task_subprocess(
     args: Vec<String>,
     env: HashMap<String, String>,
     working_directory: Option<PathBuf>,
-    term: Arc<AlacrittyTermLock>,
-    #[cfg(feature = "winter-backend")] queue: Option<::winter::term_connection::Queue>,
+    queue: Option<::winter::term_connection::Queue>,
     events_tx: futures::channel::mpsc::UnboundedSender<PtyEvent>,
     executor: &BackgroundExecutor,
 ) -> Result<SubprocessHandle> {
@@ -4615,21 +4125,13 @@ fn spawn_task_subprocess(
         let child = child.clone();
         let executor = executor.clone();
         async move {
-            // stdout and stderr are pumped concurrently, each through its own
-            // parser; the shared term mutex serializes grid mutation.
+            // stdout and stderr are pumped concurrently into the same queue.
             type BoxedReader = Box<dyn futures::io::AsyncRead + Unpin + Send>;
             let pump = |reader: Option<BoxedReader>| {
                 let events_tx = events_tx.clone();
-                #[cfg(not(feature = "winter-backend"))]
-                let term = term.clone();
-                #[cfg(feature = "winter-backend")]
-                let (term, queue) = (term.clone(), queue.clone());
+                let queue = queue.clone();
                 async move {
                     let Some(mut reader) = reader else { return };
-                    #[cfg(not(feature = "winter-backend"))]
-                    let mut processor = OutputParser::new();
-                    #[cfg(feature = "winter-backend")]
-                    let mut processor = queue.is_none().then(OutputParser::new);
                     let mut buffer = [0u8; 8192];
                     let mut previous_byte_was_cr = false;
                     loop {
@@ -4642,17 +4144,8 @@ fn spawn_task_subprocess(
                             Ok(count) => {
                                 let converted =
                                     convert_lf_to_crlf(&buffer[..count], &mut previous_byte_was_cr);
-                                #[cfg(not(feature = "winter-backend"))]
-                                {
-                                    let mut term = term.lock();
-                                    processor.advance(&mut term, &converted);
-                                }
-                                #[cfg(feature = "winter-backend")]
                                 if let Some(queue) = &queue {
                                     queue.feed(&converted);
-                                } else if let Some(processor) = processor.as_mut() {
-                                    let mut term = term.lock();
-                                    processor.advance(&mut term, &converted);
                                 }
                                 events_tx
                                     .unbounded_send(PtyEvent::Event(
@@ -6187,7 +5680,6 @@ mod tests {
     }
 
     /// A simple gesture reaches Winter, and its project paints the range.
-    #[cfg(feature = "winter-backend")]
     #[gpui::test]
     async fn the_winter_selection_follows_the_gesture(cx: &mut TestAppContext) {
         let (terminal, cx) = init_terminal_test_with_window(cx, b"hello world\r\nsecond line\r\n");
@@ -6222,7 +5714,6 @@ mod tests {
     }
 
     /// The engine's URL detection finds a plain URL.
-    #[cfg(feature = "winter-backend")]
     #[gpui::test]
     async fn the_winter_url_hyperlink_is_found(cx: &mut TestAppContext) {
         let (terminal, cx) = init_terminal_test_with_window(cx, b"see https://example.com now\r\n");
@@ -6245,7 +5736,6 @@ mod tests {
 
     /// The host matcher reproduces a configurable path link over the engine's
     /// text.
-    #[cfg(feature = "winter-backend")]
     #[gpui::test]
     async fn the_winter_path_hyperlink_is_found(cx: &mut TestAppContext) {
         let (terminal, cx) = init_terminal_test_with_window(cx, b"src/main.rs:42 done\r\n");
@@ -6266,7 +5756,6 @@ mod tests {
     }
 
     /// Vi mode toggles and drives the engine without touching alacritty's.
-    #[cfg(feature = "winter-backend")]
     #[gpui::test]
     async fn vi_mode_toggles_on_the_engine(cx: &mut TestAppContext) {
         let (terminal, cx) = init_terminal_test_with_window(cx, b"hello world\r\n");
@@ -6288,7 +5777,6 @@ mod tests {
 
     /// A vi visual selection is started and extended on the engine, and the
     /// painted cursor and selection follow it.
-    #[cfg(feature = "winter-backend")]
     #[gpui::test]
     async fn a_vi_visual_selection_runs_on_the_engine(cx: &mut TestAppContext) {
         let (terminal, cx) = init_terminal_test_with_window(cx, b"hello world");
@@ -6322,7 +5810,6 @@ mod tests {
 
     /// Special keys are encoded by the engine; the cases Zed deliberately
     /// keeps for itself fall back to its own bytes.
-    #[cfg(feature = "winter-backend")]
     #[gpui::test]
     async fn a_keystroke_encodes_on_the_engine(cx: &mut TestAppContext) {
         let terminal = init_terminal_test(cx, b"");
@@ -6366,14 +5853,9 @@ mod tests {
         let entity_id = terminal.entity_id();
         terminal.update(cx, |terminal, cx| {
             terminal.write_output(b"old history\r\n\x1b[?1049h\x1b[Hold alternate", cx);
-            {
-                let term = terminal.term.clone();
-                let mut term = term.lock();
-                let selection =
-                    Selection::simple_range(Range::new(Point::new(0, 0), Point::new(0, 2)));
-                terminal.apply_selection(&mut term, Some(&selection));
-                terminal.last_content = make_content(&term, &terminal.last_content);
-            }
+            let selection = Selection::simple_range(Range::new(Point::new(0, 0), Point::new(0, 2)));
+            terminal.apply_selection(Some(&selection));
+            terminal.last_content = terminal.content_for_display();
             assert_eq!(terminal.selection_text(), Some("old"));
             terminal.events.push_back(InternalEvent::Copy(None));
             terminal
@@ -6394,13 +5876,7 @@ mod tests {
             assert!(terminal.matches.is_empty());
             assert!(terminal.selection_text().is_none());
             assert!(terminal.events.is_empty());
-            assert!(
-                !terminal
-                    .term
-                    .lock_unfair()
-                    .mode()
-                    .contains(alacritty_terminal::term::TermMode::ALT_SCREEN)
-            );
+            assert!(!terminal.last_content.mode.contains(Modes::ALT_SCREEN));
         });
         assert_eq!(terminal.entity_id(), entity_id);
     }
@@ -7370,10 +6846,7 @@ mod tests {
             update_test_entities(&test_entities, cx, |cx: &mut HyperlinkVisualTestContext| {
                 // The engine resolves the hovered link in one step; alacritty's
                 // detection churns the id once more.
-                #[cfg(feature = "winter-backend")]
                 let id_step = 1;
-                #[cfg(not(feature = "winter-backend"))]
-                let id_step = 2;
                 expected_hovered_word =
                     expected_hovered_word.with_line_and_id(-3, expected_hovered_word.id + id_step);
                 cx.assert_hovered_word(Some(&expected_hovered_word));
@@ -7584,53 +7057,6 @@ mod tests {
 
     /// The parse buffer `write_output` needs is only built for injected bytes and
     /// must not outlive the command, even though the terminal does.
-    #[cfg(not(feature = "winter-backend"))]
-    #[gpui::test]
-    async fn test_release_pty_resources_drops_an_allocated_parse_buffer(cx: &mut TestAppContext) {
-        cx.executor().allow_parking();
-
-        let terminal = build_test_terminal(cx, "echo", &["captured_output"]).await;
-
-        #[cfg(not(feature = "winter-backend"))]
-        assert!(
-            terminal.read_with(cx, |terminal, _| terminal.output_processor.is_none()),
-            "a terminal that received no injected output should not hold a parse buffer"
-        );
-
-        let exit_status =
-            terminal.read_with(cx, |terminal, cx| terminal.wait_for_completed_task(cx));
-        assert_eq!(exit_status.await, Some(ExitStatus::default()));
-        assert_content_eventually(&terminal, "captured_output", cx).await;
-
-        terminal.update(cx, |terminal, cx| {
-            terminal.write_output(b"injected_before_release\n", cx);
-            terminal.write_output(b"\x1b[", cx);
-        });
-        #[cfg(not(feature = "winter-backend"))]
-        assert!(
-            terminal.read_with(cx, |terminal, _| terminal.output_processor.is_some()),
-            "injecting output should build the parse buffer"
-        );
-
-        terminal.update(cx, |terminal, _| terminal.release_pty_resources());
-        #[cfg(not(feature = "winter-backend"))]
-        assert!(
-            terminal.read_with(cx, |terminal, _| terminal.output_processor.is_none()),
-            "releasing the PTY should drop the parse buffer"
-        );
-
-        assert_content_eventually(&terminal, "captured_output", cx).await;
-        terminal.update(cx, |terminal, cx| {
-            terminal.write_output(b"injected_after_release\n", cx);
-        });
-        #[cfg(not(feature = "winter-backend"))]
-        assert!(
-            terminal.read_with(cx, |terminal, _| terminal.output_processor.is_some()),
-            "injecting output after a release should build a new parse buffer"
-        );
-        assert_content_eventually(&terminal, "injected_after_release", cx).await;
-    }
-
     mod perf {
         use super::{super::*, init_terminal_test_with_window};
         use gpui::{ScrollDelta, ScrollEvent, TestAppContext, VisualContext, point};
@@ -7781,7 +7207,7 @@ mod tests {
     #[test]
     fn test_cwd_at_line_ignores_history_at_scrollback_cap() {
         let mut terminal = make_display_only_terminal();
-        terminal.term_config.scrolling_history = 10;
+        terminal.scrolling_history = 10;
         terminal.cwd_history.push(CwdHistoryEntry {
             scrollback_position: 0,
             working_directory: PathBuf::from("/stale/cwd"),

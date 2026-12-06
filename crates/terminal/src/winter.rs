@@ -9,10 +9,6 @@
 //! The reader is the alacritty event loop with the parser removed: it polls the
 //! pty, drains it on every readable event, writes queued input, and reports the
 //! child's exit. Nothing in it knows about a terminal.
-#![allow(
-    dead_code,
-    reason = "the terminal adopts this backend in a follow-up commit"
-)]
 
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
@@ -149,6 +145,7 @@ impl ZedConnection {
         Ok((connection, output_tx, reader))
     }
 
+    #[cfg(test)]
     pub(crate) fn new(
         output: Receiver<Vec<u8>>,
         commands: CommandSender,

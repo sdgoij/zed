@@ -5,10 +5,6 @@
 //! flags, the cursor, the modes and the scroll facts. Keeping the projection
 //! here means the rest of the terminal sees no Winter type at all
 //! (DESIGN-winter.md, Appendix E.6).
-#![allow(
-    dead_code,
-    reason = "the terminal adopts this backend in a follow-up commit"
-)]
 
 use alacritty_terminal::term::cell::{Cell as AlacrittyCell, Flags};
 use gpui::Keystroke;
@@ -37,11 +33,6 @@ impl WinterBackend {
             engine: Engine::new(connection, columns, rows),
         }
     }
-
-    pub(crate) fn size(&self) -> (i32, i32) {
-        self.engine.size()
-    }
-
     pub(crate) fn pump(&mut self) -> bool {
         self.engine.pump()
     }
@@ -91,15 +82,7 @@ impl WinterBackend {
     }
 
     /// Selects the bracket pair or word under a screen cell.
-    pub(crate) fn select_word_at(&mut self, cell: (i32, i32)) {
-        self.engine.select_word_at(cell);
-    }
-
     /// The OSC 8 hyperlink or scheme URL under a screen cell.
-    pub(crate) fn link_at(&mut self, cell: (i32, i32)) -> Option<::winter::links::Link> {
-        self.engine.link_at(cell)
-    }
-
     /// The link under a screen cell, with the host resolving text links.
     pub(crate) fn link_at_with<F>(
         &mut self,
@@ -192,10 +175,6 @@ impl WinterBackend {
     }
 
     /// Drops the events Winter raises; the alacritty term still drives the UI.
-    pub(crate) fn discard_events(&mut self) {
-        self.engine.take_events(std::time::Instant::now());
-    }
-
     /// Takes the events Winter raised since the last call.
     pub(crate) fn take_events(&mut self) -> Vec<::winter::term_events::TerminalEvent> {
         self.engine.take_events(std::time::Instant::now())
@@ -234,15 +213,6 @@ impl WinterBackend {
     pub(crate) fn scroll_to_bottom(&mut self) {
         self.engine.scroll_to_bottom();
     }
-
-    pub(crate) fn title(&self) -> Option<&str> {
-        self.engine.title()
-    }
-
-    pub(crate) fn working_directory(&self) -> Option<&str> {
-        self.engine.working_directory()
-    }
-
     /// How many rows the live screen has.
     pub(crate) fn screen_lines(&self) -> usize {
         self.engine.size().1.max(0) as usize

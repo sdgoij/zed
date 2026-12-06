@@ -1,9 +1,6 @@
-#![cfg_attr(
-    feature = "winter-backend",
-    allow(
-        dead_code,
-        reason = "the engine resolves links; alacritty's path stays for the fallback and the differential tests"
-    )
+#![allow(
+    dead_code,
+    reason = "the engine resolves links; the alacritty grid matcher stays for its tests"
 )]
 
 use alacritty_terminal::{
@@ -178,7 +175,6 @@ impl RegexSearches {
     /// Returns the link's byte range, the text to open and whether it is a URL.
     /// This is the host matcher `Engine::link_at_with` calls; the terminal owns
     /// the text and the coordinate mapping.
-    #[cfg(feature = "winter-backend")]
     pub(crate) fn find_link_in_line(
         &mut self,
         line: &str,
@@ -200,7 +196,6 @@ impl RegexSearches {
     }
 }
 
-#[cfg(feature = "winter-backend")]
 fn url_matcher() -> Option<&'static Regex> {
     static URL_MATCHER: std::sync::OnceLock<Option<Regex>> = std::sync::OnceLock::new();
     URL_MATCHER
@@ -213,7 +208,6 @@ fn url_matcher() -> Option<&'static Regex> {
         .as_ref()
 }
 
-#[cfg(feature = "winter-backend")]
 fn url_in_line(line: &str, hovered: usize, regex: &Regex) -> Option<(StdRange<usize>, String)> {
     let found = regex
         .find_iter(line)
@@ -225,7 +219,6 @@ fn url_in_line(line: &str, hovered: usize, regex: &Regex) -> Option<(StdRange<us
 }
 
 /// Drops the sentence punctuation a URL does not own at its end.
-#[cfg(feature = "winter-backend")]
 fn trim_url(url: &mut String) {
     let (open, mut close) = url
         .chars()
@@ -251,7 +244,6 @@ fn trim_url(url: &mut String) {
     }
 }
 
-#[cfg(feature = "winter-backend")]
 fn path_in_line(
     line: &str,
     hovered: usize,
