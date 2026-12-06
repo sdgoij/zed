@@ -1402,13 +1402,13 @@ Both paths become simpler:
   Windows, `ZedConnection::write_reply` must re-encode them the way Winter's session does.
 - **OSC 52 queries.** `take_clipboard_content` is the set path; a query needs a host callback
   and a reply write. Add it to Winter before claiming clipboard parity.
-- **Shadow mode covers both paths.** With `winter-backend`, the pty reader is `ZedConnection`'s
-  (the alacritty event loop is the fallback), every chunk is teed to the engine and to the
-  alacritty term through an `Output` event, and the engine answers the program's queries so
-  the shadow parser cannot reply twice. Display-only terminals are fed the same way, and a
-  differential test compares the projection with alacritty on the same bytes. `last_content`
-  still comes from `make_content` over the alacritty term, so switching `sync` to
-  `WinterBackend` is the next slice.
+- **Cells come from Winter; selection and hover still come from alacritty.** Under the
+  feature `sync` builds `last_content` from `WinterBackend` — cells, cursor, modes and the
+  scroll facts — and mirrors alacritty's display offset into the engine so both agree on the
+  visible rows. Cells carry grid lines (the live screen is 0, history negative), so a
+  selection or hovered word computed against alacritty compares. Selection, the hovered word
+  and the line-change flag are copied from the alacritty content until phase 3 moves them onto
+  Winter's selection/search/link APIs; vi mode stays alacritty-only until it has an equivalent.
 - **Editor operations.** `clear_saved_screen`, `shrink_to_used`, alternate-scroll and default
   cursor style are Winter additions (PR 7); without them Zed keeps a small amount of buffer
   surgery in its adapter, which the design wants to avoid.

@@ -1941,6 +1941,10 @@ impl Terminal {
             InternalEvent::Clear => {
                 trace!("Clearing");
                 clear_saved_screen(term);
+                #[cfg(feature = "winter-backend")]
+                if let Some(shadow) = &mut self.winter_shadow {
+                    shadow.backend.clear_saved_screen();
+                }
                 self.reset_cwd_history();
                 cx.emit(Event::Wakeup);
             }
@@ -2700,7 +2704,14 @@ impl Terminal {
             self.process_terminal_event(&e, &mut terminal, mode, window, cx)
         }
 
-        self.last_content = make_content(&terminal, &self.last_content);
+        #[cfg(feature = "winter-backend")]
+        if let Some(shadow) = &mut self.winter_shadow {
+            // Scrolling still runs through alacritty's display offset; the
+            // engine follows it so its snapshot shows the same rows.
+            shadow.backend.scroll_to(display_offset(&terminal) as i32);
+        }
+
+        self.last_content = self.content_for_display(&mut terminal);
         if self.last_content.grid_lines_change == GridLinesChange::Changed {
             debug_assert!(self.last_content.last_hovered_word.is_none());
             self.refresh_hovered_word(mode, window, cx);
@@ -2711,6 +2722,32 @@ impl Terminal {
                 cx.emit(Event::Wakeup);
             }
         }
+    }
+
+    /// The content the next frame paints.
+    ///
+    /// With the Winter backend the cells, cursor and modes come from its
+    /// snapshot; selection, hover and the line-change flag still come from the
+    /// alacritty term, which is fed the same bytes in the same coordinates.
+    #[cfg(feature = "winter-backend")]
+    fn content_for_display(&mut self, term: &mut AlacrittyTerm) -> Content {
+        let alacritty = make_content(term, &self.last_content);
+        let Some(shadow) = &mut self.winter_shadow else {
+            return alacritty;
+        };
+
+        let bounds = self.last_content.terminal_bounds;
+        let mut content = shadow.content(bounds, &self.last_content);
+        content.selection = alacritty.selection;
+        content.selection_text = alacritty.selection_text;
+        content.last_hovered_word = alacritty.last_hovered_word;
+        content.grid_lines_change = alacritty.grid_lines_change;
+        content
+    }
+
+    #[cfg(not(feature = "winter-backend"))]
+    fn content_for_display(&mut self, term: &mut AlacrittyTerm) -> Content {
+        make_content(term, &self.last_content)
     }
 
     pub fn with_renderable_cells<R>(&self, f: impl for<'a> FnOnce(RenderableCells<'a>) -> R) -> R {
@@ -5243,6 +5280,42 @@ mod tests {
                     alacritty.total_lines
                 )
             );
+        });
+    }
+
+    /// The projection follows alacritty's scroll, including the negative grid
+    /// lines a scrolled screen puts its cells on.
+    #[cfg(feature = "winter-backend")]
+    #[gpui::test]
+    async fn the_winter_projection_matches_a_scrolled_screen(cx: &mut TestAppContext) {
+        let mut output = Vec::new();
+        for line in 0..80 {
+            output.extend_from_slice(format!("scrollback line {line}\r\n").as_bytes());
+        }
+        let (terminal, cx) = init_terminal_test_with_window(cx, &output);
+        cx.run_until_parked();
+
+        cx.update_window_entity(&terminal, |terminal, window, cx| {
+            terminal.scroll_line_up();
+            terminal.sync(MouseInputMode::ReportToTerminal, window, cx);
+
+            let alacritty = make_content(&terminal.term.lock_unfair(), &terminal.last_content);
+            let bounds = terminal.last_content.terminal_bounds;
+            let shadow = terminal.winter_shadow.as_mut().expect("a winter shadow");
+            let winter = shadow.content(bounds, &terminal.last_content);
+
+            assert!(alacritty.display_offset > 0);
+            assert_eq!(winter.display_offset, alacritty.display_offset);
+            assert_eq!(winter.cells.len(), alacritty.cells.len());
+            for (winter_cell, alacritty_cell) in winter.cells.iter().zip(&alacritty.cells) {
+                assert_eq!(winter_cell.point, alacritty_cell.point);
+                assert_eq!(
+                    winter_cell.character(),
+                    alacritty_cell.character(),
+                    "at {:?}",
+                    winter_cell.point
+                );
+            }
         });
     }
 

@@ -56,6 +56,11 @@ impl WinterBackend {
         self.engine.write_bytes(bytes);
     }
 
+    /// Drops the history and lifts the cursor's line to the top.
+    pub(crate) fn clear_saved_screen(&mut self) {
+        self.engine.clear_saved_screen();
+    }
+
     /// Tells the program whether the pane has focus (DECSET 1004).
     pub(crate) fn focus(&mut self, focused: bool) {
         self.engine.focus(focused);
@@ -93,14 +98,17 @@ impl WinterBackend {
     /// Projects the visible screen into the shape `terminal_view` paints.
     pub(crate) fn content(&mut self, bounds: TerminalBounds, last: &Content) -> Content {
         let screen = self.engine.snapshot();
+        // Cells carry grid lines, as alacritty's do: the live screen is 0 and
+        // history is negative, so a selection from either side compares.
+        let base = screen.document_height - screen.height;
         let selection = self.engine.selection().map(|selection| {
             let (mut start, mut end) = (
                 Point {
-                    line: selection.anchor.1 - screen.top,
+                    line: selection.anchor.1 - base,
                     column: selection.anchor.0.max(0) as usize,
                 },
                 Point {
-                    line: selection.end.1 - screen.top,
+                    line: selection.end.1 - base,
                     column: selection.end.0.max(0) as usize,
                 },
             );
@@ -137,7 +145,7 @@ impl WinterBackend {
         let history = (total_lines - screen.height as usize) as i32;
 
         Content {
-            cells: project_cells(&screen),
+            cells: project_cells(&screen, display_offset as i32),
             mode: project_modes(&self.engine, &screen),
             total_lines,
             display_offset,
@@ -148,7 +156,7 @@ impl WinterBackend {
             cursor: Cursor {
                 shape: cursor_shape,
                 point: Point {
-                    line: line.max(0),
+                    line: line.max(0) - display_offset as i32,
                     column: column.max(0) as usize,
                 },
             },
@@ -167,8 +175,8 @@ impl WinterBackend {
     }
 }
 
-/// Builds Zed's cells from the runs of one screen.
-fn project_cells(screen: &Screen) -> Vec<IndexedCell> {
+/// Builds Zed's cells from the runs of one screen, in grid coordinates.
+fn project_cells(screen: &Screen, offset: i32) -> Vec<IndexedCell> {
     let capacity = (screen.width.max(0) * screen.height.max(0)) as usize;
     let mut cells: Vec<(Point, AlacrittyCell)> = Vec::with_capacity(capacity);
 
@@ -192,7 +200,7 @@ fn project_cells(screen: &Screen) -> Vec<IndexedCell> {
                 }
                 cells.push((
                     Point {
-                        line: line as i32,
+                        line: line as i32 - offset,
                         column: column.max(0) as usize,
                     },
                     cell,
@@ -203,7 +211,7 @@ fn project_cells(screen: &Screen) -> Vec<IndexedCell> {
                     spacer.flags.insert(Flags::WIDE_CHAR_SPACER);
                     cells.push((
                         Point {
-                            line: line as i32,
+                            line: line as i32 - offset,
                             column: (column + 1).max(0) as usize,
                         },
                         spacer,
