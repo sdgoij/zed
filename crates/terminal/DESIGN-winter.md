@@ -1414,11 +1414,11 @@ Both paths become simpler:
   matcher over the joined document and return document-coordinate matches. Zed compiles its own
   smart-case regex and maps the matches back to grid points, so regex and case behave as they did
   on alacritty. `find_in_rows` still answers literal queries for hosts that want that.
-- **Selection gesture gaps.** Winter now matches alacritty's word expansion: bracket
-  pairs, configurable escape characters and wrapped rows are ported into
-  `word_bounds`/`bracket_match`, and a differential test holds them equal. A full port still
-  needs a half-cell `side` for simple selections and a selection granularity so a line-wise
-  drag extends line-wise; until then the gesture stays on alacritty.
+- **Selection gesture.** Winter now owns the mouse gesture. A simple, word or line selection
+  is seeded with its kind and half-cell side, and each drag step re-expands the same way
+  alacritty's `to_range` does — word drags stay word-wise, line drags line-wise — which a
+  differential test holds equal. Vi still edits the alacritty selection directly and is
+  mirrored into the engine once per sync.
 - **Editor operations.** `clear_saved_screen`, `shrink_to_used`, alternate-scroll and default
   cursor style are Winter additions (PR 7); without them Zed keeps a small amount of buffer
   surgery in its adapter, which the design wants to avoid.
