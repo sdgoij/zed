@@ -1028,6 +1028,12 @@ impl TerminalBuilder {
             terminal_type: TerminalType::DisplayOnly,
             subprocess: None,
             completion_tx: None,
+            #[cfg(feature = "winter-backend")]
+            winter_shadow: Some(WinterShadow::new(
+                terminal_bounds,
+                cursor_shape,
+                alternate_scroll,
+            )),
             term,
             term_config: config,
             output_processor: None,
@@ -1318,6 +1324,8 @@ impl TerminalBuilder {
                 terminal_type,
                 subprocess,
                 completion_tx,
+                #[cfg(feature = "winter-backend")]
+                winter_shadow: None,
                 term,
                 term_config: config,
                 output_processor: None,
@@ -1517,6 +1525,53 @@ enum TerminalType {
     DisplayOnly,
 }
 
+/// A second emulator fed the bytes a display-only terminal receives.
+///
+/// This is the migration's shadow mode: nothing renders from it yet, so the
+/// alacritty term stays authoritative, but the Winter projection can be
+/// compared against it on every real input (DESIGN-winter.md, phase 1).
+#[cfg(feature = "winter-backend")]
+struct WinterShadow {
+    backend: crate::winter_backend::WinterBackend,
+    queue: ::winter::term_connection::Queue,
+    cursor_shape: SettingsCursorShape,
+    alternate_scroll: AlternateScroll,
+}
+
+#[cfg(feature = "winter-backend")]
+impl WinterShadow {
+    fn new(
+        bounds: TerminalBounds,
+        cursor_shape: SettingsCursorShape,
+        alternate_scroll: AlternateScroll,
+    ) -> Self {
+        let queue = ::winter::term_connection::Queue::default();
+        let mut backend = crate::winter_backend::WinterBackend::new(
+            Box::new(queue.clone()),
+            bounds.num_columns().max(1) as i32,
+            bounds.num_lines().max(1) as i32,
+        );
+        backend.set_default_cursor_style(cursor_shape);
+        backend.set_alternate_scroll(alternate_scroll);
+        Self {
+            backend,
+            queue,
+            cursor_shape,
+            alternate_scroll,
+        }
+    }
+
+    fn feed(&mut self, bytes: &[u8]) {
+        self.queue.feed(bytes);
+        self.backend.pump();
+    }
+
+    /// Throws the old screen away when the host replaces a display-only output.
+    fn reset(&mut self, bounds: TerminalBounds) {
+        *self = Self::new(bounds, self.cursor_shape, self.alternate_scroll);
+    }
+}
+
 pub struct Terminal {
     terminal_type: TerminalType,
     /// Set for non-PTY terminals (see [`HeadlessTerminal`]); owns the spawned
@@ -1524,6 +1579,10 @@ pub struct Terminal {
     subprocess: Option<SubprocessHandle>,
     completion_tx: Option<Sender<Option<ExitStatus>>>,
     term: Arc<AlacrittyTermLock>,
+    /// A second emulator fed the bytes a display-only terminal receives, so the
+    /// Winter projection can be compared with alacritty during the migration.
+    #[cfg(feature = "winter-backend")]
+    winter_shadow: Option<WinterShadow>,
     term_config: AlacrittyTermConfig,
     output_processor: Option<OutputParser>,
     output_events_tx: Option<futures::channel::mpsc::UnboundedSender<PtyEvent>>,
@@ -2003,6 +2062,10 @@ impl Terminal {
             .get_or_insert_with(OutputParser::new)
             .advance(&mut term, &converted);
         drop(term);
+        #[cfg(feature = "winter-backend")]
+        if let Some(shadow) = &mut self.winter_shadow {
+            shadow.feed(&converted);
+        }
         self.detect_init_command_startup_marker();
         cx.emit(Event::Wakeup);
     }
@@ -2028,6 +2091,10 @@ impl Terminal {
         );
         self.output_generation = generation;
         self.term = term;
+        #[cfg(feature = "winter-backend")]
+        if let Some(shadow) = &mut self.winter_shadow {
+            shadow.reset(bounds);
+        }
         self.output_processor = None;
         // The new emulator already has the latest requested size; older resizes can truncate it.
         self.events.clear();
@@ -5001,6 +5068,51 @@ mod tests {
             let term = terminal.term.lock_unfair();
             make_content(&term, &terminal.last_content)
         })
+    }
+
+    /// The Winter projection against the alacritty screen for the same bytes.
+    ///
+    /// Shadow mode: nothing renders from Winter yet, so a disagreement here is a
+    /// projection bug rather than a user-visible change.
+    #[cfg(feature = "winter-backend")]
+    #[gpui::test]
+    async fn the_winter_projection_matches_the_alacritty_screen(cx: &mut TestAppContext) {
+        let terminal = display_only_terminal(cx);
+        for chunk in [
+            &b"one\r\ntwo\r\n"[..],
+            &b"\x1b[1;31mred\x1b[0m and plain\r\n"[..],
+            &b"\x1b[4:3mcurly\x1b[0m"[..],
+        ] {
+            terminal.update(cx, |terminal, cx| terminal.write_output(chunk, cx));
+        }
+
+        terminal.update(cx, |terminal, _| {
+            let bounds = terminal.last_content.terminal_bounds;
+            let alacritty = make_content(&terminal.term.lock_unfair(), &terminal.last_content);
+            let shadow = terminal.winter_shadow.as_mut().expect("a winter shadow");
+            let winter = shadow.backend.content(bounds, &terminal.last_content);
+
+            assert_eq!(winter.cells.len(), alacritty.cells.len());
+            for (winter_cell, alacritty_cell) in winter.cells.iter().zip(&alacritty.cells) {
+                assert_eq!(winter_cell.point, alacritty_cell.point);
+                assert_eq!(
+                    winter_cell.character(),
+                    alacritty_cell.character(),
+                    "at {:?}",
+                    winter_cell.point
+                );
+            }
+            assert_eq!(winter.cursor.point, alacritty.cursor.point);
+            assert_eq!(winter.cursor.shape, alacritty.cursor.shape);
+            assert_eq!(
+                (winter.columns, winter.screen_lines, winter.total_lines),
+                (
+                    alacritty.columns,
+                    alacritty.screen_lines,
+                    alacritty.total_lines
+                )
+            );
+        });
     }
 
     #[gpui::test]
