@@ -196,6 +196,11 @@ impl WinterBackend {
         self.engine.take_events(std::time::Instant::now());
     }
 
+    /// Takes the events Winter raised since the last call.
+    pub(crate) fn take_events(&mut self) -> Vec<::winter::term_events::TerminalEvent> {
+        self.engine.take_events(std::time::Instant::now())
+    }
+
     /// Tells the program whether the pane has focus (DECSET 1004).
     pub(crate) fn focus(&mut self, focused: bool) -> Option<String> {
         self.engine.focus(focused)
@@ -639,7 +644,27 @@ fn color(text: TextColor, background: bool) -> Color {
             b: text.get_b(),
         })
     } else {
-        Color::Indexed(text.get_index())
+        // The engine reports ANSI colours by index; alacritty reports the named
+        // colour so the theme keeps ownership of the palette.
+        match text.get_index() {
+            0 => Color::Named(NamedColor::Black),
+            1 => Color::Named(NamedColor::Red),
+            2 => Color::Named(NamedColor::Green),
+            3 => Color::Named(NamedColor::Yellow),
+            4 => Color::Named(NamedColor::Blue),
+            5 => Color::Named(NamedColor::Magenta),
+            6 => Color::Named(NamedColor::Cyan),
+            7 => Color::Named(NamedColor::White),
+            8 => Color::Named(NamedColor::BrightBlack),
+            9 => Color::Named(NamedColor::BrightRed),
+            10 => Color::Named(NamedColor::BrightGreen),
+            11 => Color::Named(NamedColor::BrightYellow),
+            12 => Color::Named(NamedColor::BrightBlue),
+            13 => Color::Named(NamedColor::BrightMagenta),
+            14 => Color::Named(NamedColor::BrightCyan),
+            15 => Color::Named(NamedColor::BrightWhite),
+            index => Color::Indexed(index),
+        }
     }
 }
 
@@ -840,7 +865,7 @@ mod tests {
 
         assert_eq!(cell.character(), 'x');
         assert!(cell.is_bold());
-        assert_eq!(cell.foreground(), Color::Indexed(1));
+        assert_eq!(cell.foreground(), Color::Named(NamedColor::Red));
     }
 
     #[test]
