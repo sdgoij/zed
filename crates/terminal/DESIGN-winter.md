@@ -1416,11 +1416,11 @@ Both paths become simpler:
   line's text to a host matcher for URLs and the configurable `path_hyperlink_regexes`; the
   hovered word and navigation target derive from that result. Alacritty remains a fallback for a
   miss, which with the host matcher should only be a real absence of a link.
-- **Vi mode.** Alacritty still owns vi mode and it is mirrored into the engine each sync. Winter
-  now has the cursor and the full motion set — navigation, whitespace-word (`w`/`b`/`e`), bracket,
-  paragraph and viewport (high/middle/low) — addressed in document cells. What remains before the
-  Zed wiring is selection-to-vi-cursor (visual/linewise/blockwise), scroll-to-cursor and copy;
-  until that lands vi stays on alacritty, so nothing regresses.
+- **Vi mode.** Ported. Under the feature, `toggle_vi_mode`, `vi_motion`, `vi_goto_point`,
+  `vi_scroll` and `vi_extend_selection` drive Winter's own `ViCursor` — navigation,
+  whitespace-word, bracket, paragraph and viewport motions, visual and linewise selection, and
+  copy — and the alacritty vi helpers are compiled out. Blockwise selection is not used by Zed
+  and is not ported.
 - **Selection gesture.** Winter now owns the mouse gesture. A simple, word or line selection
   is seeded with its kind and half-cell side, and each drag step re-expands the same way
   alacritty's `to_range` does — word drags stay word-wise, line drags line-wise — which a
