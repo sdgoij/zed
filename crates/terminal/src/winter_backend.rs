@@ -16,6 +16,7 @@ use unicode_width::UnicodeWidthChar;
 use winter::embed::Engine;
 use winter::grid::{RowSnapshot, Screen};
 use winter::term_connection::Connection;
+use winter::view::{SelectionKind, SelectionSide};
 use winter::{CursorType, TextAttribute, TextColor, UnderlineStyle};
 
 use crate::terminal_settings::{AlternateScroll, CursorShape as SettingsCursorShape};
@@ -69,6 +70,30 @@ impl WinterBackend {
     /// Selects the bracket pair or word under a screen cell.
     pub(crate) fn select_word_at(&mut self, cell: (i32, i32)) {
         self.engine.select_word_at(cell);
+    }
+
+    pub(crate) fn set_simple_selection(
+        &mut self,
+        anchor: (i32, i32),
+        anchor_side: SelectionSide,
+        end: (i32, i32),
+        end_side: SelectionSide,
+    ) {
+        self.engine
+            .set_simple_selection(anchor, anchor_side, end, end_side);
+    }
+
+    pub(crate) fn select_kind(
+        &mut self,
+        kind: SelectionKind,
+        cell: (i32, i32),
+        side: SelectionSide,
+    ) {
+        self.engine.select_kind(kind, cell, side);
+    }
+
+    pub(crate) fn drag_selection(&mut self, cell: (i32, i32), side: SelectionSide) {
+        self.engine.drag_selection(cell, side);
     }
 
     /// The text of the current selection.

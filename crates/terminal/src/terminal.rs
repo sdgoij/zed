@@ -172,6 +172,23 @@ fn search_winter(
         .collect()
 }
 
+#[cfg(feature = "winter-backend")]
+fn winter_side(side: SelectionSide) -> ::winter::view::SelectionSide {
+    match side {
+        SelectionSide::Left => ::winter::view::SelectionSide::Left,
+        SelectionSide::Right => ::winter::view::SelectionSide::Right,
+    }
+}
+
+#[cfg(feature = "winter-backend")]
+fn winter_kind(ty: SelectionType) -> ::winter::view::SelectionKind {
+    match ty {
+        SelectionType::Simple => ::winter::view::SelectionKind::Simple,
+        SelectionType::Semantic => ::winter::view::SelectionKind::Word,
+        SelectionType::Lines => ::winter::view::SelectionKind::Line,
+    }
+}
+
 #[derive(Clone, Debug)]
 struct Selection {
     ty: SelectionType,
@@ -1739,6 +1756,31 @@ impl WinterShadow {
         self.backend.borrow_mut().select_word_at(cell);
     }
 
+    fn set_simple_selection(
+        &mut self,
+        anchor: (i32, i32),
+        anchor_side: ::winter::view::SelectionSide,
+        end: (i32, i32),
+        end_side: ::winter::view::SelectionSide,
+    ) {
+        self.backend
+            .borrow_mut()
+            .set_simple_selection(anchor, anchor_side, end, end_side);
+    }
+
+    fn select_kind(
+        &mut self,
+        kind: ::winter::view::SelectionKind,
+        cell: (i32, i32),
+        side: ::winter::view::SelectionSide,
+    ) {
+        self.backend.borrow_mut().select_kind(kind, cell, side);
+    }
+
+    fn drag_selection(&mut self, cell: (i32, i32), side: ::winter::view::SelectionSide) {
+        self.backend.borrow_mut().drag_selection(cell, side);
+    }
+
     fn selection_text(&self) -> Option<String> {
         self.backend.borrow_mut().selection_text()
     }
@@ -2797,7 +2839,9 @@ impl Terminal {
         }
 
         #[cfg(feature = "winter-backend")]
-        self.mirror_selection(&terminal);
+        if self.vi_mode_enabled {
+            self.mirror_selection(&terminal);
+        }
 
         self.last_content = self.content_for_display(&mut terminal);
         if self.last_content.grid_lines_change == GridLinesChange::Changed {
@@ -2835,15 +2879,46 @@ impl Terminal {
         content
     }
 
-    /// Applies the selection to the alacritty term; Winter follows it below and
-    /// in `sync`.
+    /// Applies the selection to the alacritty term and, outside vi mode, seeds
+    /// the engine's own gesture.
     fn apply_selection(&mut self, term: &mut AlacrittyTerm, selection: Option<&Selection>) {
         set_term_selection(term, selection);
         #[cfg(feature = "winter-backend")]
-        self.mirror_selection(term);
+        self.apply_winter_selection(term, selection);
     }
 
-    /// Extends the selection to a grid point in the alacritty term.
+    #[cfg(feature = "winter-backend")]
+    fn apply_winter_selection(&mut self, term: &AlacrittyTerm, selection: Option<&Selection>) {
+        if self.vi_mode_enabled {
+            // Vi edits the alacritty selection directly; mirror it.
+            self.mirror_selection(term);
+            return;
+        }
+        let display = display_offset(term) as i32;
+        let cell = |point: Point| (point.column as i32, point.line + display);
+        let Some(shadow) = &mut self.winter_shadow else {
+            return;
+        };
+        match selection {
+            None => shadow.set_selection(None),
+            Some(selection) => {
+                let start = cell(selection.start.point);
+                let start_side = winter_side(selection.start.side);
+                match selection.ty {
+                    SelectionType::Simple => shadow.set_simple_selection(
+                        start,
+                        start_side,
+                        cell(selection.end.point),
+                        winter_side(selection.end.side),
+                    ),
+                    ty => shadow.select_kind(winter_kind(ty), start, start_side),
+                }
+            }
+        }
+    }
+
+    /// Extends the selection to a grid point in the alacritty term and the
+    /// engine's gesture.
     fn apply_selection_update(
         &mut self,
         term: &mut AlacrittyTerm,
@@ -2853,9 +2928,25 @@ impl Terminal {
         let updated = update_term_selection(term, point, side);
         #[cfg(feature = "winter-backend")]
         if updated {
-            self.mirror_selection(term);
+            self.update_winter_selection(term, point, side);
         }
         updated
+    }
+
+    #[cfg(feature = "winter-backend")]
+    fn update_winter_selection(&mut self, term: &AlacrittyTerm, point: Point, side: SelectionSide) {
+        if self.vi_mode_enabled {
+            self.mirror_selection(term);
+            return;
+        }
+        let display = display_offset(term) as i32;
+        let Some(shadow) = &mut self.winter_shadow else {
+            return;
+        };
+        shadow.drag_selection(
+            (point.column as i32, point.line + display),
+            winter_side(side),
+        );
     }
 
     /// Copies alacritty's settled range into Winter, in document coordinates.
@@ -5560,7 +5651,8 @@ mod tests {
                 );
                 terminal.set_selection(Some(selection));
                 terminal.sync(MouseInputMode::ReportToTerminal, window, cx);
-                let expected = terminal.last_content.selection;
+                let expected =
+                    make_content(&terminal.term.lock_unfair(), &terminal.last_content).selection;
 
                 let bounds = terminal.last_content.terminal_bounds;
                 let shadow = terminal.winter_shadow.as_mut().expect("a winter shadow");
@@ -5568,6 +5660,55 @@ mod tests {
                 let actual = shadow.content(bounds, &terminal.last_content).selection;
 
                 assert_eq!(actual, expected, "at {line}:{column}");
+            }
+        });
+    }
+
+    /// A simple, word or line drag expands in Winter the same way alacritty's
+    /// `to_range` expands the alacritty selection.
+    #[cfg(feature = "winter-backend")]
+    #[gpui::test]
+    async fn the_winter_drag_matches_alacritty(cx: &mut TestAppContext) {
+        let (terminal, cx) = init_terminal_test_with_window(cx, b"hello world\r\nsecond line\r\n");
+        cx.run_until_parked();
+
+        let cases = [
+            (SelectionType::Simple, (0, 0), (6, 0), SelectionSide::Right),
+            (SelectionType::Semantic, (0, 0), (7, 0), SelectionSide::Left),
+            (SelectionType::Lines, (0, 0), (0, 1), SelectionSide::Left),
+        ];
+
+        cx.update_window_entity(&terminal, |terminal, _window, _cx| {
+            for (ty, (anchor_column, anchor_row), (drag_column, drag_row), drag_side) in cases {
+                let anchor = Point {
+                    line: anchor_row,
+                    column: anchor_column,
+                };
+                let drag = Point {
+                    line: drag_row,
+                    column: drag_column,
+                };
+                let anchor_side = SelectionSide::Left;
+
+                let expected = {
+                    let term = terminal.term.clone();
+                    let mut term = term.lock();
+                    set_term_selection(&mut term, Some(&Selection::new(ty, anchor, anchor_side)));
+                    update_term_selection(&mut term, drag, drag_side);
+                    make_content(&term, &terminal.last_content).selection
+                };
+
+                let bounds = terminal.last_content.terminal_bounds;
+                let shadow = terminal.winter_shadow.as_mut().expect("a winter shadow");
+                shadow.select_kind(
+                    winter_kind(ty),
+                    (anchor_column as i32, anchor_row),
+                    winter_side(anchor_side),
+                );
+                shadow.drag_selection((drag_column as i32, drag_row), winter_side(drag_side));
+                let actual = shadow.content(bounds, &terminal.last_content).selection;
+
+                assert_eq!(actual, expected, "{ty:?} {anchor:?}..{drag:?}");
             }
         });
     }
