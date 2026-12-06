@@ -1693,10 +1693,6 @@ impl WinterShadow {
         self.backend.borrow_mut().set_selection(selection);
     }
 
-    fn drag(&mut self, cell: (i32, i32)) {
-        self.backend.borrow_mut().drag(cell);
-    }
-
     fn selection_text(&self) -> Option<String> {
         self.backend.borrow_mut().selection_text()
     }
@@ -2750,6 +2746,9 @@ impl Terminal {
             shadow.scroll_to(display_offset(&terminal) as i32);
         }
 
+        #[cfg(feature = "winter-backend")]
+        self.mirror_selection(&terminal);
+
         self.last_content = self.content_for_display(&mut terminal);
         if self.last_content.grid_lines_change == GridLinesChange::Changed {
             debug_assert!(self.last_content.last_hovered_word.is_none());
@@ -2786,60 +2785,50 @@ impl Terminal {
         content
     }
 
-    /// Mirrors the selection into whichever emulator owns it.
-    #[cfg(feature = "winter-backend")]
-    fn apply_selection(&mut self, term: &mut AlacrittyTerm, selection: Option<&Selection>) {
-        match &mut self.winter_shadow {
-            Some(shadow) => {
-                let history = shadow.max_scroll();
-                let selection = selection.map(|selection| ::winter::Selection {
-                    anchor: (
-                        selection.start.point.column as i32,
-                        selection.start.point.line + history,
-                    ),
-                    end: (
-                        selection.end.point.column as i32,
-                        selection.end.point.line + history,
-                    ),
-                    block: false,
-                });
-                shadow.set_selection(selection);
-            }
-            None => set_term_selection(term, selection),
-        }
-    }
-
-    #[cfg(not(feature = "winter-backend"))]
+    /// Applies the selection to the alacritty term; Winter follows it below and
+    /// in `sync`.
     fn apply_selection(&mut self, term: &mut AlacrittyTerm, selection: Option<&Selection>) {
         set_term_selection(term, selection);
+        #[cfg(feature = "winter-backend")]
+        self.mirror_selection(term);
     }
 
-    /// Extends the selection to a grid point, in whichever emulator owns it.
-    #[cfg(feature = "winter-backend")]
+    /// Extends the selection to a grid point in the alacritty term.
     fn apply_selection_update(
         &mut self,
         term: &mut AlacrittyTerm,
         point: Point,
         side: SelectionSide,
     ) -> bool {
-        match &mut self.winter_shadow {
-            Some(shadow) => {
-                let row = point.line + display_offset(term) as i32;
-                shadow.drag((point.column as i32, row));
-                true
-            }
-            None => update_term_selection(term, point, side),
+        let updated = update_term_selection(term, point, side);
+        #[cfg(feature = "winter-backend")]
+        if updated {
+            self.mirror_selection(term);
         }
+        updated
     }
 
-    #[cfg(not(feature = "winter-backend"))]
-    fn apply_selection_update(
-        &mut self,
-        term: &mut AlacrittyTerm,
-        point: Point,
-        side: SelectionSide,
-    ) -> bool {
-        update_term_selection(term, point, side)
+    /// Copies alacritty's settled range into Winter, in document coordinates.
+    ///
+    /// Alacritty still owns the gesture — semantic expansion, vi mode and
+    /// scroll-to-cursor all edit `term.selection` directly — so Winter follows
+    /// the range it settles on instead of re-deriving the gesture.
+    #[cfg(feature = "winter-backend")]
+    fn mirror_selection(&mut self, term: &AlacrittyTerm) {
+        let Some(shadow) = &mut self.winter_shadow else {
+            return;
+        };
+        let history = shadow.max_scroll();
+        let selection = term
+            .selection
+            .as_ref()
+            .and_then(|selection| selection.to_range(term))
+            .map(|range| ::winter::Selection {
+                anchor: (range.start.column.0 as i32, range.start.line.0 + history),
+                end: (range.end.column.0 as i32, range.end.line.0 + history),
+                block: range.is_block,
+            });
+        shadow.set_selection(selection);
     }
 
     /// The text of whatever selection is current.
@@ -5430,7 +5419,7 @@ mod tests {
         });
     }
 
-    /// A gesture is applied to Winter directly and painted from its project.
+    /// A simple gesture reaches Winter, and its project paints the range.
     #[cfg(feature = "winter-backend")]
     #[gpui::test]
     async fn the_winter_selection_follows_the_gesture(cx: &mut TestAppContext) {
@@ -5462,6 +5451,34 @@ mod tests {
                 })
             );
             assert_eq!(terminal.selection_text(), Some("hello"));
+        });
+    }
+
+    /// Word and line clicks expand exactly as alacritty's do before Winter sees
+    /// them; a fresh click leaves `start == end` until alacritty expands it.
+    #[cfg(feature = "winter-backend")]
+    #[gpui::test]
+    async fn the_winter_word_and_line_selection_match_alacritty(cx: &mut TestAppContext) {
+        let (terminal, cx) = init_terminal_test_with_window(cx, b"hello world\r\nsecond line\r\n");
+        cx.run_until_parked();
+
+        cx.update_window_entity(&terminal, |terminal, window, cx| {
+            for ty in [SelectionType::Semantic, SelectionType::Lines] {
+                let selection =
+                    Selection::new(ty, Point { line: 0, column: 2 }, SelectionSide::Left);
+                terminal.set_selection(Some(selection));
+                terminal.sync(MouseInputMode::ReportToTerminal, window, cx);
+
+                let alacritty = make_content(&terminal.term.lock_unfair(), &terminal.last_content);
+                assert!(
+                    alacritty.selection.is_some(),
+                    "{ty:?} should expand to a range"
+                );
+                assert_eq!(
+                    terminal.last_content.selection, alacritty.selection,
+                    "{ty:?}"
+                );
+            }
         });
     }
 
