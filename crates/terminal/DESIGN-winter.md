@@ -1402,15 +1402,24 @@ Both paths become simpler:
   Windows, `ZedConnection::write_reply` must re-encode them the way Winter's session does.
 - **OSC 52 queries.** `take_clipboard_content` is the set path; a query needs a host callback
   and a reply write. Add it to Winter before claiming clipboard parity.
-- **Cells, modes and the selection come from Winter; hover, search, hyperlinks and vi do not.**
+- **Cells, modes and the selection come from Winter; hover, hyperlinks and vi do not.**
   Under the feature `sync` builds `last_content` from `WinterBackend` — cells, cursor, modes,
   the scroll facts and the painted selection — and mirrors alacritty's display offset into the
   engine so both agree on the visible rows. Selection text is computed by `Engine::selection_text`
-  on first request and cached. The range is still settled by alacritty — semantic expansion, vi
-  mode and scroll-to-cursor all edit `term.selection` directly — and mirrored into the engine in
-  document coordinates after each sync; moving that computation onto `Engine::press`/`select_*`
-  and porting vi mode as a Zed overlay is the rest of phase 3. Search, hyperlinks and the hovered
-  word also remain alacritty-only.
+  on first request and cached. The range is still settled by alacritty and mirrored into the
+  engine in document coordinates, because Winter's selection helpers do not yet express what an
+  editor's semantic gesture does (see the gaps below); porting vi mode as a Zed overlay is the
+  rest of phase 3. Hyperlinks and the hovered word also remain alacritty-only.
+- **Search.** Ported: `Engine::find_with` (and `SearchHandle::find_with`) run a host-supplied
+  matcher over the joined document and return document-coordinate matches. Zed compiles its own
+  smart-case regex and maps the matches back to grid points, so regex and case behave as they did
+  on alacritty. `find_in_rows` still answers literal queries for hosts that want that.
+- **Selection gesture gaps.** Winter's `select_word_at`/`select_row_at` cannot replace alacritty's
+  semantic expansion yet: it has no bracket matching, no configurable escape characters (Zed
+  adds `─`), no half-cell `side`, and `Selection` carries no granularity, so a line-wise drag
+  would extend to a cell. Line selection is now wrap-aware (`logical_line_bounds`), which was the
+  one gap that could be closed without changing selection semantics. Closing the rest is the
+  prerequisite for handing the gesture to Winter.
 - **Editor operations.** `clear_saved_screen`, `shrink_to_used`, alternate-scroll and default
   cursor style are Winter additions (PR 7); without them Zed keeps a small amount of buffer
   surgery in its adapter, which the design wants to avoid.
