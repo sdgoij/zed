@@ -1402,14 +1402,15 @@ Both paths become simpler:
   Windows, `ZedConnection::write_reply` must re-encode them the way Winter's session does.
 - **OSC 52 queries.** `take_clipboard_content` is the set path; a query needs a host callback
   and a reply write. Add it to Winter before claiming clipboard parity.
-- **Cells and the selection come from Winter; hover, search and vi do not.** Under the
-  feature `sync` builds `last_content` from `WinterBackend` — cells, cursor, modes, the scroll
-  facts and the selection — and mirrors alacritty's display offset into the engine so both
-  agree on the visible rows. The selection range is copied out of the alacritty term after
-  each sync, in document coordinates, because the gesture itself (drag, semantic expansion,
-  vi) still runs there; Winter's own events are drained each frame for the same reason. The
-  hovered word, search, hyperlinks and vi mode are still alacritty-only, and moving them onto
-  `Engine::find`/`link_at` plus a hovered-word derivation is the rest of phase 3.
+- **Cells, modes and the selection come from Winter; hover, search, hyperlinks and vi do not.**
+  Under the feature `sync` builds `last_content` from `WinterBackend` — cells, cursor, modes,
+  the scroll facts and the painted selection — and mirrors alacritty's display offset into the
+  engine so both agree on the visible rows. Selection text is computed by `Engine::selection_text`
+  on first request and cached. A drag extends the selection in Winter (`Engine::drag`), but Zed
+  still computes the initial simple/semantic/lines range and the vi-mode range from alacritty's
+  geometry and hands it to `Engine::set_selection` in document coordinates; moving that initial
+  computation onto `Engine`'s own selection helpers is the rest of phase 3. The hovered word,
+  search, hyperlinks and vi mode are still alacritty-only.
 - **Editor operations.** `clear_saved_screen`, `shrink_to_used`, alternate-scroll and default
   cursor style are Winter additions (PR 7); without them Zed keeps a small amount of buffer
   surgery in its adapter, which the design wants to avoid.
