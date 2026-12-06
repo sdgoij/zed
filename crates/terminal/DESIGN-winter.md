@@ -1406,11 +1406,11 @@ Both paths become simpler:
   Under the feature `sync` builds `last_content` from `WinterBackend` — cells, cursor, modes,
   the scroll facts and the painted selection — and mirrors alacritty's display offset into the
   engine so both agree on the visible rows. Selection text is computed by `Engine::selection_text`
-  on first request and cached. A drag extends the selection in Winter (`Engine::drag`), but Zed
-  still computes the initial simple/semantic/lines range and the vi-mode range from alacritty's
-  geometry and hands it to `Engine::set_selection` in document coordinates; moving that initial
-  computation onto `Engine`'s own selection helpers is the rest of phase 3. The hovered word,
-  search, hyperlinks and vi mode are still alacritty-only.
+  on first request and cached. The range is still settled by alacritty — semantic expansion, vi
+  mode and scroll-to-cursor all edit `term.selection` directly — and mirrored into the engine in
+  document coordinates after each sync; moving that computation onto `Engine::press`/`select_*`
+  and porting vi mode as a Zed overlay is the rest of phase 3. Search, hyperlinks and the hovered
+  word also remain alacritty-only.
 - **Editor operations.** `clear_saved_screen`, `shrink_to_used`, alternate-scroll and default
   cursor style are Winter additions (PR 7); without them Zed keeps a small amount of buffer
   surgery in its adapter, which the design wants to avoid.
