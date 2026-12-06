@@ -2,16 +2,13 @@
 use std::num::NonZeroU32;
 #[cfg(unix)]
 use std::os::fd::AsRawFd;
-use std::{io, ops::RangeInclusive, path::PathBuf, sync::Arc};
+use std::{io, path::PathBuf, sync::Arc};
 
 mod hyperlinks;
 
-#[cfg(test)]
-use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::{
     event::WindowSize,
     grid::Dimensions,
-    index::Point as AlacPoint,
     term::cell::{Cell as AlacCell, Flags, Hyperlink as AlacHyperlink},
     tty,
 };
@@ -19,8 +16,8 @@ use alacritty_terminal::{
 use windows::Win32::{Foundation::HANDLE, System::Threading::GetProcessId};
 
 use crate::{
-    Cell, Color, Hyperlink, HyperlinkData, IndexedCell, Point, Range, RenderableCells,
-    RenderableCellsInner, TerminalBounds, pty_info::ProcessIdGetter,
+    Cell, Color, Hyperlink, HyperlinkData, IndexedCell, RenderableCells, RenderableCellsInner,
+    TerminalBounds, pty_info::ProcessIdGetter,
 };
 
 pub(super) use hyperlinks::normalize_hyperlink_match;
@@ -263,34 +260,6 @@ impl Iterator for RenderableCells {
     fn size_hint(&self) -> (usize, Option<usize>) {
         match &self.cells {
             RenderableCellsInner::Owned(cells) => cells.size_hint(),
-        }
-    }
-}
-
-impl Point {
-    #[cfg(test)]
-    fn to_alacritty(self) -> AlacPoint {
-        AlacPoint::new(Line(self.line), Column(self.column))
-    }
-}
-
-fn terminal_point_from_alacritty(point: AlacPoint) -> Point {
-    Point {
-        line: point.line.0,
-        column: point.column.0,
-    }
-}
-
-impl Range {
-    #[cfg(test)]
-    fn to_alacritty(self) -> RangeInclusive<AlacPoint> {
-        self.start.to_alacritty()..=self.end.to_alacritty()
-    }
-
-    fn from_alacritty(range: RangeInclusive<AlacPoint>) -> Self {
-        Self {
-            start: terminal_point_from_alacritty(*range.start()),
-            end: terminal_point_from_alacritty(*range.end()),
         }
     }
 }
