@@ -1274,6 +1274,7 @@ impl TerminalBuilder {
         let scrolling_history = max_scroll_history_lines
             .unwrap_or(DEFAULT_SCROLL_HISTORY_LINES)
             .min(MAX_SCROLL_HISTORY_LINES);
+        let scrollback_height = i32::try_from(scrolling_history).unwrap_or(i32::MAX);
 
         let (events_tx, events_rx) = unbounded();
 
@@ -1286,6 +1287,7 @@ impl TerminalBuilder {
                 terminal_bounds,
                 cursor_shape,
                 alternate_scroll,
+                scrollback_height,
             )),
             scrolling_history,
             output_events_tx: Some(events_tx),
@@ -1476,6 +1478,7 @@ impl TerminalBuilder {
                     .unwrap_or(DEFAULT_SCROLL_HISTORY_LINES)
                     .min(MAX_SCROLL_HISTORY_LINES)
             };
+            let scrollback_height = i32::try_from(scrolling_history).unwrap_or(i32::MAX);
             //Spawn a task so the subprocess reader can communicate with us
             //TODO: Remove with a bounded sender which can be dispatched on &self
             let (events_tx, events_rx) = unbounded();
@@ -1496,6 +1499,7 @@ impl TerminalBuilder {
                     TerminalBounds::default(),
                     cursor_shape,
                     alternate_scroll,
+                    scrollback_height,
                 );
                 let subprocess = match spawn_task_subprocess(
                     program,
@@ -1585,6 +1589,7 @@ impl TerminalBuilder {
                     TerminalBounds::default(),
                     cursor_shape,
                     alternate_scroll,
+                    scrollback_height,
                 ));
                 (
                     TerminalType::Pty {
@@ -1815,6 +1820,9 @@ struct WinterShadow {
     queue: Option<::winter::term_connection::Queue>,
     cursor_shape: SettingsCursorShape,
     alternate_scroll: AlternateScroll,
+    /// The history size the engine was built with, kept so a reset can rebuild
+    /// the same document.
+    scrollback_height: i32,
 }
 
 impl WinterShadow {
@@ -1822,6 +1830,7 @@ impl WinterShadow {
         bounds: TerminalBounds,
         cursor_shape: SettingsCursorShape,
         alternate_scroll: AlternateScroll,
+        scrollback_height: i32,
     ) -> Self {
         let queue = ::winter::term_connection::Queue::default();
         Self {
@@ -1830,10 +1839,12 @@ impl WinterShadow {
                 bounds,
                 cursor_shape,
                 alternate_scroll,
+                scrollback_height,
             )),
             queue: Some(queue),
             cursor_shape,
             alternate_scroll,
+            scrollback_height,
         }
     }
 
@@ -1842,6 +1853,7 @@ impl WinterShadow {
         bounds: TerminalBounds,
         cursor_shape: SettingsCursorShape,
         alternate_scroll: AlternateScroll,
+        scrollback_height: i32,
     ) -> Self {
         Self {
             backend: std::cell::RefCell::new(Self::backend(
@@ -1849,10 +1861,12 @@ impl WinterShadow {
                 bounds,
                 cursor_shape,
                 alternate_scroll,
+                scrollback_height,
             )),
             queue: None,
             cursor_shape,
             alternate_scroll,
+            scrollback_height,
         }
     }
 
@@ -1861,11 +1875,13 @@ impl WinterShadow {
         bounds: TerminalBounds,
         cursor_shape: SettingsCursorShape,
         alternate_scroll: AlternateScroll,
+        scrollback_height: i32,
     ) -> crate::winter_backend::WinterBackend {
         let mut backend = crate::winter_backend::WinterBackend::new(
             connection,
             bounds.num_columns().max(1) as i32,
             bounds.num_lines().max(1) as i32,
+            scrollback_height,
         );
         backend.set_default_cursor_style(cursor_shape);
         backend.set_alternate_scroll(alternate_scroll);
@@ -2090,7 +2106,12 @@ impl WinterShadow {
 
     /// Throws the old screen away when the host replaces a display-only output.
     fn reset(&mut self, bounds: TerminalBounds) {
-        *self = Self::new_display(bounds, self.cursor_shape, self.alternate_scroll);
+        *self = Self::new_display(
+            bounds,
+            self.cursor_shape,
+            self.alternate_scroll,
+            self.scrollback_height,
+        );
     }
 }
 

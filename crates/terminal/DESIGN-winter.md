@@ -361,10 +361,13 @@ OSC 10/11 still win on the next frame.
 
 ### Scrollback
 
-Zed currently lets `TerminalSettings` choose `max_scroll_history_lines` (with constants in
-`terminal.rs`). Winter hardcodes `DEFAULT_SCROLLBACK_HEIGHT` in `PageManager::get`. This needs
-an upstream parameter (see API change 4). Until then, keep Winter's default and document the
-temporary behaviour change; do not silently ship a different limit.
+Zed lets `TerminalSettings` choose `max_scroll_history_lines` (with constants in
+`terminal.rs`). The engine is built with `Engine::new_with_scrollback` and that value, so the
+history limit is the configured one rather than Winter's `DEFAULT_SCROLLBACK_HEIGHT`.
+
+On Windows the in-process console host used to repaint a shifted screen instead of reporting a
+scroll, so nothing ever entered the terminal's history. The host now emits `CSI n S` when its
+screen scrolls, and a full-page `CSI S` in the buffer saves its top rows like a line feed does.
 
 ## Proposed changes to Winter's embedding API
 
@@ -1417,6 +1420,9 @@ Current coverage in `crates/terminal`:
   on its own thread).
 - **Signal mask.** Resolved: `PtyCommand::signal_mask` carries it and `Pty::spawn` installs it
   around the fork. Zed only calls `SignalMask::current()` on the foreground thread.
+- **Scrollback.** Resolved: `Engine::new_with_scrollback` takes the configured history size, and
+  the Windows console host emits `CSI n S` when its screen scrolls so the host terminal keeps the
+  rows that leave it.
 - **Cells, modes, the selection and vi come from Winter.** `sync` builds `last_content` from
   `WinterBackend` — cells, cursor, modes, the scroll facts and the painted selection. Vi mode,
   its cursor, motions and the visual selection all run on the engine (`Engine::toggle_vi_mode`,

@@ -27,9 +27,14 @@ pub(crate) struct WinterBackend {
 }
 
 impl WinterBackend {
-    pub(crate) fn new(connection: Box<dyn Connection>, columns: i32, rows: i32) -> Self {
+    pub(crate) fn new(
+        connection: Box<dyn Connection>,
+        columns: i32,
+        rows: i32,
+        scrollback_height: i32,
+    ) -> Self {
         Self {
-            engine: Engine::new(connection, columns, rows),
+            engine: Engine::new_with_scrollback(connection, columns, rows, scrollback_height),
         }
     }
     pub(crate) fn pump(&mut self) -> bool {
@@ -753,7 +758,7 @@ mod tests {
 
     fn backend(columns: i32, rows: i32) -> (WinterBackend, Queue) {
         let queue = Queue::default();
-        let backend = WinterBackend::new(Box::new(queue.clone()), columns, rows);
+        let backend = WinterBackend::new(Box::new(queue.clone()), columns, rows, 300);
         (backend, queue)
     }
 
@@ -785,6 +790,22 @@ mod tests {
 
         assert_eq!((content.columns, content.screen_lines), (8, 3));
         assert_eq!(content.cells.len(), 24);
+    }
+
+    #[test]
+    fn scrolling_into_history_projects_the_history_rows() {
+        let (mut backend, queue) = backend(20, 3);
+        for line in 0..10 {
+            queue.feed(format!("line{line}\r\n").as_bytes());
+        }
+        assert!(backend.pump());
+
+        backend.scroll_to(3);
+        let content = backend.content(bounds(), &Content::default());
+        let text: String = content.cells.iter().map(|cell| cell.character()).collect();
+
+        assert!(text.contains("line5"), "scrolled text was {text:?}");
+        assert_eq!(content.cells[0].point.line, -3);
     }
 
     #[test]
