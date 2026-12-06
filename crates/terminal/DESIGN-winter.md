@@ -1402,18 +1402,21 @@ Both paths become simpler:
   Windows, `ZedConnection::write_reply` must re-encode them the way Winter's session does.
 - **OSC 52 queries.** `take_clipboard_content` is the set path; a query needs a host callback
   and a reply write. Add it to Winter before claiming clipboard parity.
-- **Cells, modes and the selection come from Winter; hover, hyperlinks and vi do not.**
+- **Cells, modes and the selection come from Winter; hover, path hyperlinks and vi do not.**
   Under the feature `sync` builds `last_content` from `WinterBackend` — cells, cursor, modes,
   the scroll facts and the painted selection — and mirrors alacritty's display offset into the
   engine so both agree on the visible rows. Selection text is computed by `Engine::selection_text`
-  on first request and cached. The range is still settled by alacritty and mirrored into the
-  engine in document coordinates, because Winter's selection helpers do not yet express what an
-  editor's semantic gesture does (see the gaps below); porting vi mode as a Zed overlay is the
-  rest of phase 3. Hyperlinks and the hovered word also remain alacritty-only.
+  on first request and cached. The gesture is Winter's (see below); vi edits alacritty's
+  selection and is mirrored once per sync. Path hyperlinks and the hovered word remain
+  alacritty-only.
 - **Search.** Ported: `Engine::find_with` (and `SearchHandle::find_with`) run a host-supplied
   matcher over the joined document and return document-coordinate matches. Zed compiles its own
   smart-case regex and maps the matches back to grid points, so regex and case behave as they did
   on alacritty. `find_in_rows` still answers literal queries for hosts that want that.
+- **Hyperlinks.** OSC 8 hyperlinks and plain scheme URLs come from `Engine::link_at`. A miss
+  falls back to alacritty, which still owns the configurable `path_hyperlink_regexes`,
+  `path_style` normalization and the hovered word, so `link_at` would need a host-supplied path
+  matcher before that fallback can go.
 - **Selection gesture.** Winter now owns the mouse gesture. A simple, word or line selection
   is seeded with its kind and half-cell side, and each drag step re-expands the same way
   alacritty's `to_range` does — word drags stay word-wise, line drags line-wise — which a
