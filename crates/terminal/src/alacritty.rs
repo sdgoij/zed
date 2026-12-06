@@ -45,6 +45,8 @@ use crate::{
 };
 
 pub(super) use hyperlinks::{HyperlinkMatch, RegexSearches};
+#[cfg(feature = "winter-backend")]
+pub(super) use hyperlinks::normalize_hyperlink_match;
 
 pub(super) type AlacrittyPty = tty::Pty;
 

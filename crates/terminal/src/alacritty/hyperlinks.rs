@@ -163,7 +163,149 @@ fn normalize_found_word(
     )
 }
 
-fn normalize_hyperlink_match(
+impl RegexSearches {
+    /// The link at `hovered_byte` in `line`, found the way an editor does:
+    /// a URL first, then the configured path regexes.
+    ///
+    /// Returns the link's byte range, the text to open and whether it is a URL.
+    /// This is the host matcher `Engine::link_at_with` calls; the terminal owns
+    /// the text and the coordinate mapping.
+    #[cfg(feature = "winter-backend")]
+    pub(crate) fn find_link_in_line(
+        &mut self,
+        line: &str,
+        hovered_byte: usize,
+    ) -> Option<(StdRange<usize>, String, bool)> {
+        if let Some(url_regex) = url_matcher() {
+            if let Some((range, url)) = url_in_line(line, hovered_byte, url_regex) {
+                return Some((range, url, true));
+            }
+        }
+        let timeout = self.path_hyperlink_timeout;
+        let (range, path) = path_in_line(
+            line,
+            hovered_byte,
+            &mut self.path_hyperlink_regexes,
+            timeout,
+        )?;
+        Some((range, path, false))
+    }
+}
+
+#[cfg(feature = "winter-backend")]
+fn url_matcher() -> Option<&'static Regex> {
+    static URL_MATCHER: std::sync::OnceLock<Option<Regex>> = std::sync::OnceLock::new();
+    URL_MATCHER
+        .get_or_init(|| {
+            regex::RegexBuilder::new(URL_REGEX)
+                .case_insensitive(true)
+                .build()
+                .ok()
+        })
+        .as_ref()
+}
+
+#[cfg(feature = "winter-backend")]
+fn url_in_line(line: &str, hovered: usize, regex: &Regex) -> Option<(StdRange<usize>, String)> {
+    let found = regex
+        .find_iter(line)
+        .find(|found| found.start() <= hovered && hovered < found.end())?;
+    let mut url = found.as_str().to_string();
+    trim_url(&mut url);
+    let range = found.start()..found.start() + url.len();
+    (range.end > range.start).then_some((range, url))
+}
+
+/// Drops the sentence punctuation a URL does not own at its end.
+#[cfg(feature = "winter-backend")]
+fn trim_url(url: &mut String) {
+    let (open, mut close) = url
+        .chars()
+        .fold((0, 0), |(open, close), character| match character {
+            '(' => (open + 1, close),
+            ')' => (open, close + 1),
+            _ => (open, close),
+        });
+    while let Some(last) = url.chars().last() {
+        let remove = match last {
+            '.' | ',' | ':' | ';' | '(' => true,
+            ')' if close > open => {
+                close -= 1;
+                true
+            }
+            _ => false,
+        };
+        if remove {
+            url.pop();
+        } else {
+            break;
+        }
+    }
+}
+
+#[cfg(feature = "winter-backend")]
+fn path_in_line(
+    line: &str,
+    hovered: usize,
+    regexes: &mut [Regex],
+    timeout: Duration,
+) -> Option<(StdRange<usize>, String)> {
+    if regexes.is_empty() || timeout.as_millis() == 0 {
+        return None;
+    }
+    let started = Instant::now();
+    for regex in regexes {
+        let mut path_found = false;
+        for captures in regex.captures_iter(line) {
+            path_found = true;
+            let match_range = captures.get(0).unwrap().range();
+            let (mut path_range, position) = if let Some(path) = captures.name("path") {
+                let parse = |name: &str| -> Option<u32> {
+                    captures
+                        .name(name)
+                        .and_then(|capture| capture.as_str().parse().ok())
+                };
+                (
+                    path.range(),
+                    parse("line").map(|line| (line, parse("column"))),
+                )
+            } else {
+                (match_range.clone(), None)
+            };
+            let mut link_range = captures
+                .name("link")
+                .map_or_else(|| match_range.clone(), |link| link.range());
+
+            if let Some(trim) = first_unbalanced_open_paren(&line[path_range.clone()]) {
+                path_range.start += trim;
+                link_range.start = link_range.start.max(path_range.start);
+            }
+
+            if !(link_range.start <= hovered && hovered < link_range.end) {
+                continue;
+            }
+
+            let mut path = line[path_range].to_string();
+            if let Some((line_number, column)) = position {
+                path += &format!(":{line_number}");
+                if let Some(column) = column {
+                    path += &format!(":{column}");
+                }
+            }
+            return Some((link_range, path));
+        }
+        if path_found {
+            return None;
+        }
+        if Instant::now().saturating_duration_since(started) > timeout {
+            warn!("Timed out processing path hyperlink regexes");
+            return None;
+        }
+    }
+    None
+}
+
+pub(crate) fn normalize_hyperlink_match(
     maybe_url_or_path: String,
     is_url: bool,
     range: Range,

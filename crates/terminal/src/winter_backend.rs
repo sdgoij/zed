@@ -77,6 +77,26 @@ impl WinterBackend {
         self.engine.link_at(cell)
     }
 
+    /// The link under a screen cell, with the host resolving text links.
+    pub(crate) fn link_at_with<F>(
+        &mut self,
+        cell: (i32, i32),
+        find: F,
+    ) -> Option<(String, bool, i32, i32, i32, i32)>
+    where
+        F: FnMut(&str, usize) -> Option<(usize, usize, String, bool)>,
+    {
+        let link = self.engine.link_at_with(cell, find)?;
+        Some((
+            link.url,
+            link.is_url,
+            link.start_row,
+            link.start_column,
+            link.end_row,
+            link.end_column,
+        ))
+    }
+
     pub(crate) fn set_simple_selection(
         &mut self,
         anchor: (i32, i32),
