@@ -109,6 +109,10 @@ impl WinterBackend {
         self.engine.vi_motion(motion);
     }
 
+    pub(crate) fn vi_start_selection(&mut self, kind: ::winter::view::SelectionKind) {
+        self.engine.vi_start_selection(kind);
+    }
+
     pub(crate) fn vi_extend_selection(&mut self) -> Option<(i32, i32)> {
         self.engine.vi_extend_selection()
     }
@@ -232,8 +236,16 @@ impl WinterBackend {
 
         let display_offset = (screen.document_height - screen.height - screen.top).max(0) as usize;
         let total_lines = screen.document_height as usize;
-        let (column, line) = screen.cursor;
-        let cursor_visible = screen.cursor_visible;
+        // In vi mode the painted cursor is the vi cursor, and alacritty keeps it
+        // visible while the view is scrolled, so the program cursor's facts no
+        // longer apply. Winter addresses the vi cursor in document rows; map it
+        // to the screen row this `Content` paints with.
+        let vi_cursor = self.engine.vi_cursor();
+        let (column, line) = match vi_cursor {
+            Some((column, row)) => (column, row - screen.top),
+            None => screen.cursor,
+        };
+        let cursor_visible = vi_cursor.is_some() || screen.cursor_visible;
         let cursor_shape = if cursor_visible {
             cursor_shape(screen.cursor_shape)
         } else {
@@ -618,6 +630,43 @@ mod tests {
         assert!(!modes.contains(Modes::LINE_WRAP));
         assert!(modes.contains(Modes::ORIGIN));
         assert!(modes.contains(Modes::INSERT));
+    }
+
+    #[test]
+    fn vi_mode_paints_the_vi_cursor() {
+        let (mut backend, queue) = backend(8, 2);
+        queue.feed(b"abc");
+        backend.pump();
+
+        backend.toggle_vi_mode();
+        backend.vi_goto_point((0, 0));
+        backend.vi_motion(winter::vi::ViMotion::Right);
+
+        let content = backend.content(bounds(), &Content::default());
+
+        assert_eq!(content.cursor.point, Point { line: 0, column: 1 });
+        assert_eq!(content.cursor_char, 'b');
+        assert_ne!(content.cursor.shape, CursorShape::Hidden);
+    }
+
+    #[test]
+    fn a_vi_selection_reaches_the_painted_content() {
+        let (mut backend, queue) = backend(8, 2);
+        queue.feed(b"abc");
+        backend.pump();
+
+        backend.toggle_vi_mode();
+        backend.vi_goto_point((0, 0));
+        backend.vi_start_selection(SelectionKind::Simple);
+        backend.vi_motion(winter::vi::ViMotion::Right);
+        backend.vi_motion(winter::vi::ViMotion::Right);
+        assert_eq!(backend.vi_extend_selection(), Some((2, 0)));
+
+        let content = backend.content(bounds(), &Content::default());
+        let selection = content.selection.expect("a painted selection");
+
+        assert_eq!(selection.start, Point { line: 0, column: 0 });
+        assert_eq!(selection.end, Point { line: 0, column: 2 });
     }
 
     #[test]

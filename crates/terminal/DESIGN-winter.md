@@ -1402,12 +1402,17 @@ Both paths become simpler:
   Windows, `ZedConnection::write_reply` must re-encode them the way Winter's session does.
 - **OSC 52 queries.** `take_clipboard_content` is the set path; a query needs a host callback
   and a reply write. Add it to Winter before claiming clipboard parity.
-- **Cells, modes and the selection come from Winter; vi does not.**
+- **Cells, modes, the selection and vi come from Winter.**
   Under the feature `sync` builds `last_content` from `WinterBackend` — cells, cursor, modes,
   the scroll facts and the painted selection — and mirrors alacritty's display offset into the
-  engine so both agree on the visible rows. Selection text is computed by `Engine::selection_text`
-  on first request and cached. The gesture is Winter's (see below); vi edits alacritty's selection
-  and is mirrored once per sync. Hover is derived from the engine's link detection.
+  engine so both agree on the visible rows. Vi mode, its cursor, motions and the visual
+  selection all run on the engine (`Engine::toggle_vi_mode`, `vi_motion`, `vi_start_selection`,
+  `vi_extend_selection`); the painted cursor follows the vi cursor while vi is on. Selection
+  text is computed by `Engine::selection_text` on first request and cached. The gesture is
+  Winter's; hover is derived from the engine's link detection.
+- **Vi blockwise selection is not ported.** `v` and `V` start simple and line visual selections
+  on the engine, but a blockwise (`Ctrl-v`) selection has no `Engine` entry point because Zed
+  does not use one.
 - **Search.** Ported: `Engine::find_with` (and `SearchHandle::find_with`) run a host-supplied
   matcher over the joined document and return document-coordinate matches. Zed compiles its own
   smart-case regex and maps the matches back to grid points, so regex and case behave as they did

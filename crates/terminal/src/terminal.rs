@@ -1818,6 +1818,10 @@ impl WinterShadow {
         self.backend.borrow_mut().vi_motion(motion);
     }
 
+    fn vi_start_selection(&mut self, kind: ::winter::view::SelectionKind) {
+        self.backend.borrow_mut().vi_start_selection(kind);
+    }
+
     fn vi_extend_selection(&mut self) -> Option<(i32, i32)> {
         self.backend.borrow_mut().vi_extend_selection()
     }
@@ -2270,7 +2274,9 @@ impl Terminal {
                 #[cfg(feature = "winter-backend")]
                 if let Some(shadow) = &mut self.winter_shadow {
                     shadow.vi_motion(winter_vi_motion(*motion));
-                    shadow.vi_extend_selection();
+                    if shadow.vi_extend_selection().is_some() {
+                        cx.emit(Event::SelectionsChanged);
+                    }
                 }
                 #[cfg(not(feature = "winter-backend"))]
                 vi_motion(term, *motion);
@@ -2908,21 +2914,33 @@ impl Terminal {
 
         match key.as_ref() {
             "v" => {
-                let point = self.last_content.cursor.point;
-                let selection_type = SelectionType::Simple;
-                let side = SelectionSide::Right;
-                let selection = Selection::new(selection_type, point, side);
-                self.events
-                    .push_back(InternalEvent::SetSelection(Some(selection)));
+                #[cfg(feature = "winter-backend")]
+                if let Some(shadow) = &mut self.winter_shadow {
+                    shadow.vi_start_selection(::winter::view::SelectionKind::Simple);
+                }
+                #[cfg(not(feature = "winter-backend"))]
+                {
+                    let point = self.last_content.cursor.point;
+                    let selection =
+                        Selection::new(SelectionType::Simple, point, SelectionSide::Right);
+                    self.events
+                        .push_back(InternalEvent::SetSelection(Some(selection)));
+                }
             }
 
             "V" => {
-                let point = self.last_content.cursor.point;
-                let selection_type = SelectionType::Lines;
-                let side = SelectionSide::Right;
-                let selection = Selection::new(selection_type, point, side);
-                self.events
-                    .push_back(InternalEvent::SetSelection(Some(selection)));
+                #[cfg(feature = "winter-backend")]
+                if let Some(shadow) = &mut self.winter_shadow {
+                    shadow.vi_start_selection(::winter::view::SelectionKind::Line);
+                }
+                #[cfg(not(feature = "winter-backend"))]
+                {
+                    let point = self.last_content.cursor.point;
+                    let selection =
+                        Selection::new(SelectionType::Lines, point, SelectionSide::Right);
+                    self.events
+                        .push_back(InternalEvent::SetSelection(Some(selection)));
+                }
             }
 
             "escape" => {
@@ -5923,6 +5941,40 @@ mod tests {
             terminal.toggle_vi_mode();
             terminal.sync(MouseInputMode::ReportToTerminal, window, cx);
             assert!(!terminal.vi_mode_enabled());
+        });
+    }
+
+    /// A vi visual selection is started and extended on the engine, and the
+    /// painted cursor and selection follow it.
+    #[cfg(feature = "winter-backend")]
+    #[gpui::test]
+    async fn a_vi_visual_selection_runs_on_the_engine(cx: &mut TestAppContext) {
+        let (terminal, cx) = init_terminal_test_with_window(cx, b"hello world");
+        cx.run_until_parked();
+
+        terminal.update_in(cx, |terminal, window, cx| {
+            terminal.toggle_vi_mode();
+            terminal.sync(MouseInputMode::ReportToTerminal, window, cx);
+
+            terminal.vi_motion(&Keystroke::parse("0").expect("a keystroke"));
+            terminal.sync(MouseInputMode::ReportToTerminal, window, cx);
+            terminal.vi_motion(&Keystroke::parse("v").expect("a keystroke"));
+            for _ in 0..3 {
+                terminal.vi_motion(&Keystroke::parse("l").expect("a keystroke"));
+            }
+            terminal.sync(MouseInputMode::ReportToTerminal, window, cx);
+
+            let selection = terminal
+                .last_content
+                .selection
+                .expect("a painted selection");
+            assert_eq!(selection.start, Point { line: 0, column: 0 });
+            assert_eq!(selection.end, Point { line: 0, column: 3 });
+            assert_eq!(
+                terminal.last_content.cursor.point,
+                Point { line: 0, column: 3 }
+            );
+            assert_eq!(terminal.selection_text(), Some("hell"));
         });
     }
 
