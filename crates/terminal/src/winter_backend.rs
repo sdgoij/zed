@@ -212,6 +212,14 @@ impl WinterBackend {
         self.engine.scroll_to(scroll);
     }
 
+    pub(crate) fn scroll_to_top(&mut self) {
+        self.engine.scroll_to_top();
+    }
+
+    pub(crate) fn scroll_to_bottom(&mut self) {
+        self.engine.scroll_to_bottom();
+    }
+
     pub(crate) fn title(&self) -> Option<&str> {
         self.engine.title()
     }

@@ -37,9 +37,9 @@ use windows::Win32::{Foundation::HANDLE, System::Threading::GetProcessId};
 
 use crate::{
     Cell, Color, Content, Cursor, CursorShape, GridLinesChange, HoveredWord, Hyperlink,
-    HyperlinkData, IndexedCell, Modes, Point, PtyEvent, Range, RenderableCells, Scroll, Search,
-    Selection, SelectionRange, SelectionSide, SelectionType, TerminalBackendEvent, TerminalBounds,
-    ViMotion,
+    HyperlinkData, IndexedCell, Modes, Point, PtyEvent, Range, RenderableCells,
+    RenderableCellsInner, Scroll, Search, Selection, SelectionRange, SelectionSide, SelectionType,
+    TerminalBackendEvent, TerminalBounds, ViMotion,
     pty_info::ProcessIdGetter,
     terminal_settings::{AlternateScroll, CursorShape as SettingsCursorShape},
 };
@@ -254,6 +254,10 @@ pub(super) fn resize(term: &mut AlacrittyTerm, bounds: TerminalBounds) {
     term.resize(bounds);
 }
 
+#[cfg_attr(
+    feature = "winter-backend",
+    allow(dead_code, reason = "the engine owns the display offset")
+)]
 pub(super) fn display_offset(term: &AlacrittyTerm) -> usize {
     term.grid().display_offset()
 }
@@ -292,6 +296,13 @@ impl OutputParser {
     }
 }
 
+#[cfg_attr(
+    feature = "winter-backend",
+    allow(
+        dead_code,
+        reason = "the engine owns scrolling; the differential test uses it"
+    )
+)]
 pub(super) fn scroll_display(term: &mut AlacrittyTerm, scroll: Scroll) {
     term.scroll_display(scroll.to_alacritty());
 }
@@ -317,6 +328,10 @@ pub(super) fn selection_text(term: &AlacrittyTerm) -> Option<String> {
     term.selection_to_string()
 }
 
+#[cfg_attr(
+    feature = "winter-backend",
+    allow(dead_code, reason = "the engine scrolls to a point itself")
+)]
 pub(super) fn scroll_to_point(term: &mut AlacrittyTerm, point: Point) {
     term.scroll_to_point(point.to_alacritty());
 }
@@ -642,7 +657,18 @@ impl Cell {
 
 impl<'a> RenderableCells<'a> {
     pub(super) fn new(cells: GridIterator<'a, AlacCell>) -> Self {
-        Self { cells }
+        Self {
+            cells: RenderableCellsInner::Alacritty(cells),
+        }
+    }
+}
+
+impl RenderableCells<'static> {
+    #[cfg(feature = "winter-backend")]
+    pub(super) fn from_owned(cells: Vec<IndexedCell>) -> Self {
+        Self {
+            cells: RenderableCellsInner::Owned(cells.into_iter()),
+        }
     }
 }
 
@@ -650,14 +676,22 @@ impl Iterator for RenderableCells<'_> {
     type Item = IndexedCell;
 
     fn next(&mut self) -> Option<Self::Item> {
-        self.cells.next().map(|cell| IndexedCell {
-            point: terminal_point_from_alacritty(cell.point),
-            cell: terminal_cell_from_alacritty(cell.cell),
-        })
+        match &mut self.cells {
+            RenderableCellsInner::Alacritty(cells) => cells.next().map(|cell| IndexedCell {
+                point: terminal_point_from_alacritty(cell.point),
+                cell: terminal_cell_from_alacritty(cell.cell),
+            }),
+            #[cfg(feature = "winter-backend")]
+            RenderableCellsInner::Owned(cells) => cells.next(),
+        }
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
-        self.cells.size_hint()
+        match &self.cells {
+            RenderableCellsInner::Alacritty(cells) => cells.size_hint(),
+            #[cfg(feature = "winter-backend")]
+            RenderableCellsInner::Owned(cells) => cells.size_hint(),
+        }
     }
 }
 

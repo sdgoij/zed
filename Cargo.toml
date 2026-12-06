@@ -995,7 +995,7 @@ urlencoding = "2.1.2"
 usvg = { version = "0.49", default-features = false, features = ["svgz"] }
 uuid = { version = "1.1", features = ["serde"] }
 vte = { version = "0.15.0", features = ["ansi"] }
-winter = { git = "https://github.com/sdgoij/winter", rev = "7011096647b202095e5064f42b5b4e7ab9c2c29b", default-features = false }
+winter = { git = "https://github.com/sdgoij/winter", rev = "60cab2ce6b356d0fdf36ee2d0076861779829371", default-features = false }
 walkdir = "2.5"
 wasm-encoder = "0.254"
 # Forked because upstream is unmaintained and its worker bootstrap still calls

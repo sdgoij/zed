@@ -70,13 +70,14 @@ use crate::alacritty::{
     AlacrittyCell, AlacrittyGridIterator, AlacrittyHyperlink, AlacrittySearch, AlacrittyTerm,
     AlacrittyTermConfig, AlacrittyTermLock, HyperlinkMatch, OutputParser, PtySender, RegexSearches,
     append_text_to_term, apply_config, clear_saved_screen, content_text, cursor_blinking,
-    cursor_line, display_offset, display_only_term_config, find_from_terminal_point,
-    full_content_range, history_size, last_non_empty_lines, make_content, new_term, open_pty,
-    palette_color, pty_options, pty_term_config, renderable_cells, resize, screen_lines,
-    scroll_display, scroll_to_point, search_matches, selection_text, set_default_cursor_style,
-    set_selection as set_term_selection, shrink_to_used, total_lines,
-    update_selection as update_term_selection, used_lines,
+    cursor_line, display_only_term_config, find_from_terminal_point, full_content_range,
+    history_size, last_non_empty_lines, make_content, new_term, open_pty, palette_color,
+    pty_options, pty_term_config, renderable_cells, resize, screen_lines, search_matches,
+    selection_text, set_default_cursor_style, set_selection as set_term_selection, shrink_to_used,
+    total_lines, update_selection as update_term_selection, used_lines,
 };
+#[cfg(not(feature = "winter-backend"))]
+use crate::alacritty::{display_offset, scroll_display, scroll_to_point};
 #[cfg(not(feature = "winter-backend"))]
 use crate::alacritty::{
     toggle_vi_mode as toggle_term_vi_mode, update_selection_to_vi_cursor,
@@ -455,7 +456,13 @@ pub struct Cell {
 }
 
 pub struct RenderableCells<'a> {
-    cells: AlacrittyGridIterator<'a>,
+    cells: RenderableCellsInner<'a>,
+}
+
+enum RenderableCellsInner<'a> {
+    Alacritty(AlacrittyGridIterator<'a>),
+    #[cfg(feature = "winter-backend")]
+    Owned(std::vec::IntoIter<IndexedCell>),
 }
 
 #[derive(Debug, Clone)]
@@ -1811,8 +1818,41 @@ impl WinterShadow {
         );
     }
 
-    fn scroll_to(&mut self, scroll: i32) {
-        self.backend.borrow_mut().scroll_to(scroll);
+    /// Applies a view scroll, with `page` the height a page key moves.
+    fn scroll(&mut self, scroll: Scroll, page: i32) {
+        let mut backend = self.backend.borrow_mut();
+        match scroll {
+            Scroll::Top => backend.scroll_to_top(),
+            Scroll::Bottom => backend.scroll_to_bottom(),
+            Scroll::PageUp => {
+                let current = backend.scroll();
+                backend.scroll_to(current + page);
+            }
+            Scroll::PageDown => {
+                let current = backend.scroll();
+                backend.scroll_to(current - page);
+            }
+            Scroll::Delta(delta) => {
+                let current = backend.scroll();
+                backend.scroll_to(current + delta);
+            }
+        }
+    }
+
+    /// Scrolls the view until `line` (a grid line, live screen top zero) is
+    /// visible on a screen `page` rows tall.
+    fn scroll_to_point(&mut self, line: i32, page: i32) {
+        let mut backend = self.backend.borrow_mut();
+        let current = backend.scroll();
+        if line < -current {
+            backend.scroll_to(-line);
+        } else if line > page - 1 - current {
+            backend.scroll_to(page - 1 - line);
+        }
+    }
+
+    fn current_scroll(&self) -> i32 {
+        self.backend.borrow().scroll()
     }
 
     fn max_scroll(&self) -> i32 {
@@ -2191,8 +2231,19 @@ impl Terminal {
             }
             InternalEvent::Scroll(scroll) => {
                 trace!("Scrolling: scroll={scroll:?}");
-                scroll_display(term, *scroll);
+                // The hover is resolved against the pre-scroll view, as it was
+                // while the engine's scroll followed alacritty's after the
+                // event loop.
                 self.refresh_hovered_word(mode, window, cx);
+                #[cfg(feature = "winter-backend")]
+                {
+                    let page = self.last_content.screen_lines.max(1) as i32;
+                    if let Some(shadow) = &mut self.winter_shadow {
+                        shadow.scroll(*scroll, page);
+                    }
+                }
+                #[cfg(not(feature = "winter-backend"))]
+                scroll_display(term, *scroll);
 
                 if self.vi_mode_enabled {
                     #[cfg(feature = "winter-backend")]
@@ -2249,7 +2300,7 @@ impl Terminal {
                 let (point, side) = grid_point_and_side(
                     *position,
                     self.last_content.terminal_bounds,
-                    display_offset(term),
+                    self.current_display_offset(term),
                 );
 
                 if self.apply_selection_update(term, point, side) {
@@ -2277,6 +2328,14 @@ impl Terminal {
             }
             InternalEvent::ScrollToPoint(point) => {
                 trace!("Scrolling to point: point={point:?}");
+                #[cfg(feature = "winter-backend")]
+                {
+                    let page = self.last_content.screen_lines.max(1) as i32;
+                    if let Some(shadow) = &mut self.winter_shadow {
+                        shadow.scroll_to_point(point.line, page);
+                    }
+                }
+                #[cfg(not(feature = "winter-backend"))]
                 scroll_to_point(term, *point);
                 self.refresh_hovered_word(mode, window, cx);
             }
@@ -2284,7 +2343,7 @@ impl Terminal {
                 trace!("Move vi cursor to point: point={point:?}");
                 #[cfg(feature = "winter-backend")]
                 if let Some(shadow) = &mut self.winter_shadow {
-                    let display = display_offset(term) as i32;
+                    let display = shadow.current_scroll();
                     shadow.vi_goto_point((point.column as i32, point.line + display));
                 }
                 #[cfg(not(feature = "winter-backend"))]
@@ -2319,7 +2378,7 @@ impl Terminal {
                 let point = grid_point(
                     *position,
                     self.last_content.terminal_bounds,
-                    display_offset(term),
+                    self.current_display_offset(term),
                 );
 
                 match find_from_terminal_point(
@@ -3192,13 +3251,6 @@ impl Terminal {
             self.process_terminal_event(&e, &mut terminal, mode, window, cx)
         }
 
-        #[cfg(feature = "winter-backend")]
-        if let Some(shadow) = &mut self.winter_shadow {
-            // Scrolling still runs through alacritty's display offset; the
-            // engine follows it so its snapshot shows the same rows.
-            shadow.scroll_to(display_offset(&terminal) as i32);
-        }
-
         self.last_content = self.content_for_display(&mut terminal);
         if self.last_content.grid_lines_change == GridLinesChange::Changed {
             debug_assert!(self.last_content.last_hovered_word.is_none());
@@ -3231,12 +3283,17 @@ impl Terminal {
     fn apply_selection(&mut self, term: &mut AlacrittyTerm, selection: Option<&Selection>) {
         set_term_selection(term, selection);
         #[cfg(feature = "winter-backend")]
-        self.apply_winter_selection(term, selection);
+        self.apply_winter_selection(selection);
     }
 
     #[cfg(feature = "winter-backend")]
-    fn apply_winter_selection(&mut self, term: &AlacrittyTerm, selection: Option<&Selection>) {
-        let display = display_offset(term) as i32;
+    fn apply_winter_selection(&mut self, selection: Option<&Selection>) {
+        let display = {
+            let Some(shadow) = self.winter_shadow.as_ref() else {
+                return;
+            };
+            shadow.current_scroll()
+        };
         let cell = |point: Point| (point.column as i32, point.line + display);
         let Some(shadow) = &mut self.winter_shadow else {
             return;
@@ -3270,14 +3327,19 @@ impl Terminal {
         let updated = update_term_selection(term, point, side);
         #[cfg(feature = "winter-backend")]
         if updated {
-            self.update_winter_selection(term, point, side);
+            self.update_winter_selection(point, side);
         }
         updated
     }
 
     #[cfg(feature = "winter-backend")]
-    fn update_winter_selection(&mut self, term: &AlacrittyTerm, point: Point, side: SelectionSide) {
-        let display = display_offset(term) as i32;
+    fn update_winter_selection(&mut self, point: Point, side: SelectionSide) {
+        let display = {
+            let Some(shadow) = self.winter_shadow.as_ref() else {
+                return;
+            };
+            shadow.current_scroll()
+        };
         let Some(shadow) = &mut self.winter_shadow else {
             return;
         };
@@ -3307,6 +3369,10 @@ impl Terminal {
     }
 
     pub fn with_renderable_cells<R>(&self, f: impl for<'a> FnOnce(RenderableCells<'a>) -> R) -> R {
+        #[cfg(feature = "winter-backend")]
+        if self.winter_shadow.is_some() {
+            return f(RenderableCells::from_owned(self.last_content.cells.clone()));
+        }
         let term = self.term.lock_unfair();
         f(renderable_cells(&term))
     }
@@ -3364,10 +3430,24 @@ impl Terminal {
         }
     }
 
-    pub fn mouse_mode(&self, shift: bool, mode: MouseInputMode) -> bool {
+    fn mouse_mode(&self, shift: bool, mode: MouseInputMode) -> bool {
         mode == MouseInputMode::ReportToTerminal
             && self.last_content.mode.intersects(Modes::MOUSE_MODE)
             && !shift
+    }
+
+    /// Rows scrolled up from the live screen, from the engine when it owns the
+    /// view.
+    #[cfg(feature = "winter-backend")]
+    fn current_display_offset(&self, _term: &AlacrittyTerm) -> usize {
+        self.winter_shadow
+            .as_ref()
+            .map_or(0, |shadow| shadow.current_scroll().max(0) as usize)
+    }
+
+    #[cfg(not(feature = "winter-backend"))]
+    fn current_display_offset(&self, term: &AlacrittyTerm) -> usize {
+        display_offset(term)
     }
 
     fn can_open_links(&self, shift: bool, mode: MouseInputMode, cx: &App) -> bool {
@@ -4996,7 +5076,7 @@ mod tests {
         cx.update_window_entity(&terminal, |terminal, window, cx| {
             terminal.sync(MouseInputMode::ReportToTerminal, window, cx);
             assert!(terminal.last_content.mode.intersects(Modes::MOUSE_MODE));
-            assert_eq!(display_offset(&terminal.term.lock()), 0);
+            assert_eq!(terminal.last_content.display_offset, 0);
 
             let scroll_event = ScrollEvent {
                 position: point(px(50.0), px(10.0)),
@@ -5006,7 +5086,7 @@ mod tests {
 
             terminal.scroll_wheel(&scroll_event, 1.0, MouseInputMode::LocalSelection);
             terminal.sync(MouseInputMode::ReportToTerminal, window, cx);
-            assert!(display_offset(&terminal.term.lock()) > 0);
+            assert!(terminal.last_content.display_offset > 0);
             assert!(terminal.take_input_log().is_empty());
             assert!(terminal.take_pty_write_log().is_empty());
 
@@ -5025,7 +5105,7 @@ mod tests {
                     .mode
                     .contains(Modes::ALT_SCREEN | Modes::ALTERNATE_SCROLL)
             );
-            assert_eq!(display_offset(&terminal.term.lock()), 0);
+            assert_eq!(terminal.last_content.display_offset, 0);
 
             let scroll_event = ScrollEvent {
                 position: point(px(50.0), px(10.0)),
@@ -5034,7 +5114,7 @@ mod tests {
             };
             terminal.scroll_wheel(&scroll_event, 1.0, MouseInputMode::LocalSelection);
             terminal.sync(MouseInputMode::ReportToTerminal, window, cx);
-            assert_eq!(display_offset(&terminal.term.lock()), 0);
+            assert_eq!(terminal.last_content.display_offset, 0);
             assert!(terminal.take_input_log().is_empty());
             assert!(terminal.take_pty_write_log().is_empty());
         });
@@ -5880,6 +5960,8 @@ mod tests {
     #[cfg(feature = "winter-backend")]
     #[gpui::test]
     async fn the_winter_projection_matches_a_scrolled_screen(cx: &mut TestAppContext) {
+        use crate::alacritty::scroll_display;
+
         let mut output = Vec::new();
         for line in 0..80 {
             output.extend_from_slice(format!("scrollback line {line}\r\n").as_bytes());
@@ -5891,7 +5973,13 @@ mod tests {
             terminal.scroll_line_up();
             terminal.sync(MouseInputMode::ReportToTerminal, window, cx);
 
-            let alacritty = make_content(&terminal.term.lock_unfair(), &terminal.last_content);
+            // The engine scrolled; put the shadow term on the same row so the
+            // projections can be compared.
+            let alacritty = {
+                let mut term = terminal.term.lock_unfair();
+                scroll_display(&mut term, Scroll::Delta(1));
+                make_content(&term, &terminal.last_content)
+            };
             let bounds = terminal.last_content.terminal_bounds;
             let shadow = terminal.winter_shadow.as_mut().expect("a winter shadow");
             let winter = shadow.content(bounds, &terminal.last_content);
