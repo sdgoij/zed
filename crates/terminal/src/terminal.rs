@@ -260,6 +260,22 @@ enum SelectionType {
     Lines,
 }
 
+/// What happened to the pointer, in the shape the Winter encoder takes.
+#[cfg_attr(
+    not(feature = "winter-backend"),
+    allow(
+        dead_code,
+        reason = "mouse encoding stays with Zed without the feature"
+    )
+)]
+#[derive(Clone, Copy, Debug)]
+enum MouseKind {
+    Press(MouseButton),
+    Release(MouseButton),
+    Move(Option<MouseButton>),
+    Wheel(i32),
+}
+
 impl Selection {
     fn new(selection_type: SelectionType, point: Point, side: SelectionSide) -> Self {
         let anchor = SelectionAnchor { point, side };
@@ -1764,6 +1780,10 @@ impl WinterShadow {
         self.backend.borrow_mut().key(event);
     }
 
+    fn mouse(&mut self, event: &::winter::input::MouseEvent) -> bool {
+        self.backend.borrow_mut().mouse(event)
+    }
+
     fn pump(&mut self) {
         self.backend.borrow_mut().pump();
     }
@@ -2850,6 +2870,58 @@ impl Terminal {
         }
     }
 
+    /// Sends one mouse report, through the engine under the feature.
+    ///
+    /// The engine reports one wheel notch per event, so a multi-line turn is
+    /// sent once per line, the way the old encoder repeated it.
+    #[cfg(feature = "winter-backend")]
+    fn write_mouse_report(
+        &mut self,
+        point: Point,
+        kind: MouseKind,
+        modifiers: Modifiers,
+        encoded: Vec<u8>,
+    ) {
+        if self.winter_shadow.is_none() {
+            self.write_to_pty(encoded);
+            return;
+        }
+        let Some(event) = crate::winter_backend::mouse_event(point, kind, modifiers) else {
+            self.write_to_pty(encoded);
+            return;
+        };
+        let repeats = match kind {
+            MouseKind::Wheel(lines) => lines.unsigned_abs(),
+            _ => 1,
+        };
+
+        let mut sent_any = false;
+        if let Some(shadow) = self.winter_shadow.as_mut() {
+            for _ in 0..repeats {
+                sent_any |= shadow.mouse(&event);
+            }
+        }
+        if sent_any {
+            #[cfg(any(test, feature = "test-support"))]
+            self.pty_write_log.borrow_mut().push(encoded);
+        } else {
+            // The engine did not report it (its modes can lag a test fixture
+            // that sets them directly), so keep Zed's report.
+            self.write_to_pty(encoded);
+        }
+    }
+
+    #[cfg(not(feature = "winter-backend"))]
+    fn write_mouse_report(
+        &mut self,
+        _point: Point,
+        _kind: MouseKind,
+        _modifiers: Modifiers,
+        encoded: Vec<u8>,
+    ) {
+        self.write_to_pty(encoded);
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub fn take_input_log(&mut self) -> Vec<Vec<u8>> {
         std::mem::take(&mut self.input_log)
@@ -3248,7 +3320,12 @@ impl Terminal {
                     );
 
                     if let Some(bytes) = bytes {
-                        self.write_to_pty(bytes);
+                        self.write_mouse_report(
+                            point,
+                            MouseKind::Move(e.pressed_button),
+                            e.modifiers,
+                            bytes,
+                        );
                     }
                 }
             }
@@ -3430,7 +3507,7 @@ impl Terminal {
                 mouse_button_report(point, e.button, e.modifiers, true, self.last_content.mode);
 
             if let Some(bytes) = bytes {
-                self.write_to_pty(bytes);
+                self.write_mouse_report(point, MouseKind::Press(e.button), e.modifiers, bytes);
             }
         } else {
             match e.button {
@@ -3530,7 +3607,7 @@ impl Terminal {
                 mouse_button_report(point, e.button, e.modifiers, false, self.last_content.mode);
 
             if let Some(bytes) = bytes {
-                self.write_to_pty(bytes);
+                self.write_mouse_report(point, MouseKind::Release(e.button), e.modifiers, bytes);
             }
         } else {
             if e.button == MouseButton::Left && setting.copy_on_select {
@@ -3577,9 +3654,13 @@ impl Terminal {
 
                 if let Some(scrolls) = scroll_report(point, scroll_lines, e, self.last_content.mode)
                 {
-                    for scroll in scrolls {
-                        self.write_to_pty(scroll);
-                    }
+                    let bytes: Vec<u8> = scrolls.flatten().collect();
+                    self.write_mouse_report(
+                        point,
+                        MouseKind::Wheel(scroll_lines),
+                        e.modifiers,
+                        bytes,
+                    );
                 };
             } else if mode == MouseInputMode::ReportToTerminal
                 && self

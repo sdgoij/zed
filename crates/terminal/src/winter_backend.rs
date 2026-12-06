@@ -62,6 +62,10 @@ impl WinterBackend {
         self.engine.key(event);
     }
 
+    pub(crate) fn mouse(&mut self, event: &::winter::input::MouseEvent) -> bool {
+        self.engine.mouse(event)
+    }
+
     /// Drops the history and lifts the cursor's line to the top.
     pub(crate) fn clear_saved_screen(&mut self) {
         self.engine.clear_saved_screen();
@@ -398,6 +402,61 @@ fn key_of(name: &str) -> Option<::winter::input::Key> {
                 }
             }
         }
+    })
+}
+
+/// The Winter mouse event Zed's report describes.
+///
+/// The caller has already decided the event is reported (its mode checks), so
+/// this only translates the button, the held set and the modifiers. Winter's
+/// row is zero-based on the screen, which is the grid line Zed's report adds
+/// one to.
+pub(crate) fn mouse_event(
+    point: Point,
+    kind: crate::MouseKind,
+    modifiers: gpui::Modifiers,
+) -> Option<::winter::input::MouseEvent> {
+    use ::winter::input::{MouseButton, MouseButtons, MouseEvent, WHEEL_DELTA, WheelAxis};
+
+    let position = (point.column as i32, point.line);
+    let mut buttons = MouseButtons::default();
+    let mut event = match kind {
+        crate::MouseKind::Press(button) => MouseEvent::press(position, mouse_button(button)?),
+        crate::MouseKind::Release(button) => MouseEvent::release(position, mouse_button(button)?),
+        crate::MouseKind::Move(button) => {
+            if let Some(button) = button {
+                match mouse_button(button)? {
+                    MouseButton::Left => buttons.left = true,
+                    MouseButton::Middle => buttons.middle = true,
+                    MouseButton::Right => buttons.right = true,
+                }
+            }
+            MouseEvent::moved(position)
+        }
+        crate::MouseKind::Wheel(lines) => {
+            MouseEvent::wheel(position, WheelAxis::Vertical, WHEEL_DELTA * lines.signum())
+        }
+    };
+
+    event.buttons = buttons;
+    // The encoder reads the modifier sides through the `alt()`/`ctrl()`
+    // helpers, so setting the left side is enough for a collapsed toolkit
+    // state.
+    event.modifiers.shift = modifiers.shift;
+    event.modifiers.left_ctrl = modifiers.control;
+    event.modifiers.left_alt = modifiers.alt;
+    Some(event)
+}
+
+/// Maps a toolkit button to Winter's; the navigation buttons have no report.
+fn mouse_button(button: gpui::MouseButton) -> Option<::winter::input::MouseButton> {
+    use ::winter::input::MouseButton;
+
+    Some(match button {
+        gpui::MouseButton::Left => MouseButton::Left,
+        gpui::MouseButton::Middle => MouseButton::Middle,
+        gpui::MouseButton::Right => MouseButton::Right,
+        gpui::MouseButton::Navigate(_) => return None,
     })
 }
 
@@ -905,6 +964,200 @@ mod tests {
                             ));
                         }
                     }
+                }
+            }
+        }
+
+        assert!(
+            failures.is_empty(),
+            "{} mismatches:\n{}",
+            failures.len(),
+            failures.join("\n")
+        );
+    }
+
+    fn check_mouse_case(
+        failures: &mut Vec<String>,
+        setup: &str,
+        name: &str,
+        point: Point,
+        kind: crate::MouseKind,
+        modifiers: gpui::Modifiers,
+        expected: Option<Vec<u8>>,
+    ) {
+        let Some(event) = mouse_event(point, kind, modifiers) else {
+            if expected.is_some() {
+                failures.push(format!("{name} at {point:?}: no Winter event"));
+            }
+            return;
+        };
+
+        let (mut backend, queue) = backend(120, 60);
+        if !setup.is_empty() {
+            queue.feed(setup.as_bytes());
+            backend.pump();
+        }
+        let repeats = match kind {
+            crate::MouseKind::Wheel(lines) => lines.unsigned_abs(),
+            _ => 1,
+        };
+        let mut sent = true;
+        for _ in 0..repeats {
+            sent &= backend.mouse(&event);
+        }
+        let written = queue.take_written();
+
+        match expected {
+            Some(expected) if !sent => {
+                failures.push(format!(
+                    "{name} at {point:?}: not sent, wanted {expected:?}"
+                ));
+            }
+            Some(expected) if written != expected => {
+                failures.push(format!(
+                    "{name} at {point:?}: expected {expected:?}, got {written:?}"
+                ));
+            }
+            None if sent => {
+                failures.push(format!("{name} at {point:?}: sent {written:?}"));
+            }
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn mouse_reports_match_the_zed_encoder() {
+        use crate::mappings::mouse::{mouse_button_report, mouse_moved_report, scroll_report};
+        use gpui::{Modifiers, MouseButton, ScrollDelta, ScrollEvent, point};
+
+        let modes = [
+            ("\x1b[?1000h", Modes::MOUSE_REPORT_CLICK),
+            ("\x1b[?1002h", Modes::MOUSE_DRAG),
+            ("\x1b[?1003h", Modes::MOUSE_MOTION),
+            (
+                "\x1b[?1000h\x1b[?1006h",
+                Modes::MOUSE_REPORT_CLICK | Modes::SGR_MOUSE,
+            ),
+            (
+                "\x1b[?1002h\x1b[?1006h",
+                Modes::MOUSE_DRAG | Modes::SGR_MOUSE,
+            ),
+            (
+                "\x1b[?1003h\x1b[?1006h",
+                Modes::MOUSE_MOTION | Modes::SGR_MOUSE,
+            ),
+            (
+                "\x1b[?1000h\x1b[?1005h",
+                Modes::MOUSE_REPORT_CLICK | Modes::UTF8_MOUSE,
+            ),
+            (
+                "\x1b[?1003h\x1b[?1005h",
+                Modes::MOUSE_MOTION | Modes::UTF8_MOUSE,
+            ),
+        ];
+        let modifier_sets = [
+            Modifiers::none(),
+            Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+            Modifiers {
+                alt: true,
+                ..Default::default()
+            },
+            Modifiers {
+                control: true,
+                ..Default::default()
+            },
+            Modifiers {
+                shift: true,
+                alt: true,
+                control: true,
+                ..Default::default()
+            },
+        ];
+        let buttons = [MouseButton::Left, MouseButton::Middle, MouseButton::Right];
+
+        let mut failures = Vec::new();
+
+        for (setup, mode) in modes {
+            let mut positions = vec![
+                Point { line: 0, column: 0 },
+                Point { line: 2, column: 3 },
+                Point {
+                    line: 4,
+                    column: 10,
+                },
+            ];
+            if mode.intersects(Modes::SGR_MOUSE | Modes::UTF8_MOUSE) {
+                // The default encoding cannot carry a cell above 94.
+                positions.push(Point {
+                    line: 50,
+                    column: 100,
+                });
+            }
+
+            for &modifiers in &modifier_sets {
+                for &point in &positions {
+                    for button in buttons {
+                        check_mouse_case(
+                            &mut failures,
+                            setup,
+                            &format!("press {button:?}"),
+                            point,
+                            crate::MouseKind::Press(button),
+                            modifiers,
+                            mouse_button_report(point, button, modifiers, true, mode),
+                        );
+                        check_mouse_case(
+                            &mut failures,
+                            setup,
+                            &format!("release {button:?}"),
+                            point,
+                            crate::MouseKind::Release(button),
+                            modifiers,
+                            mouse_button_report(point, button, modifiers, false, mode),
+                        );
+                        check_mouse_case(
+                            &mut failures,
+                            setup,
+                            &format!("drag {button:?}"),
+                            point,
+                            crate::MouseKind::Move(Some(button)),
+                            modifiers,
+                            mouse_moved_report(point, Some(button), modifiers, mode),
+                        );
+                    }
+
+                    check_mouse_case(
+                        &mut failures,
+                        setup,
+                        "hover",
+                        point,
+                        crate::MouseKind::Move(None),
+                        modifiers,
+                        mouse_moved_report(point, None, modifiers, mode),
+                    );
+                }
+
+                for lines in [1, -1, 3, -3] {
+                    let event = ScrollEvent {
+                        delta: ScrollDelta::Lines(point(0., lines as f32)),
+                        modifiers,
+                        ..Default::default()
+                    };
+                    let origin = Point { line: 0, column: 0 };
+                    let expected = scroll_report(origin, lines, &event, mode)
+                        .map(|reports| reports.flatten().collect::<Vec<u8>>());
+                    check_mouse_case(
+                        &mut failures,
+                        setup,
+                        &format!("wheel {lines}"),
+                        origin,
+                        crate::MouseKind::Wheel(lines),
+                        modifiers,
+                        expected,
+                    );
                 }
             }
         }

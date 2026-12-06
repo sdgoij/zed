@@ -1430,14 +1430,18 @@ Both paths become simpler:
   is seeded with its kind and half-cell side, and each drag step re-expands the same way
   alacritty's `to_range` does — word drags stay word-wise, line drags line-wise — which a
   differential test holds equal.
+- **Mouse reports.** Under the feature the engine encodes press, release, drag, hover and wheel
+  reports (`Engine::mouse`) for every tracking mode in the default, SGR and UTF-8 formats; a
+  differential test holds the bytes equal to Zed's encoder with each modifier set. A multi-line
+  wheel turn is sent one notch per event, and Zed's bytes remain the fallback when the engine
+  declines an event. Focus reporting still uses Zed's bytes.
 - **Keyboard encoding.** Under the feature `try_keystroke` maps a GPUI keystroke to
   `winter::input::Event` and lets `Engine::key` encode it, keeping the handled decision, the
   input log and the cwd-boundary bookkeeping in Zed; a printable key still arrives through the
   text-input path. A few classes stay on `to_esc_str`: Shift+Enter, because Zed sends a line feed
   where Winter sends a carriage return; Ctrl+Alt on a character, which is an AltGr layer; and
   Alt+Shift on a non-letter, where the two encoders pick a different shifted character. A
-  differential test compares the full key matrix in the three input modes. Mouse reports and
-  focus reporting still use Zed's encoders.
+  differential test compares the full key matrix in the three input modes.
 - **Editor operations.** `clear_saved_screen`, `shrink_to_used`, alternate-scroll and default
   cursor style are Winter additions (PR 7); without them Zed keeps a small amount of buffer
   surgery in its adapter, which the design wants to avoid.
