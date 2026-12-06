@@ -3,6 +3,9 @@
 **/cargo-target
 **/target
 .webrtc-sys/
+# The local Winter checkout while the terminal backend is wired up
+# (see crates/terminal/DESIGN-winter.md).
+/winter/
 **/venv
 **/.direnv
 *.wasm

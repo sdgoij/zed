@@ -202,6 +202,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "adapter"
+version = "0.1.1"
+source = "git+https://github.com/sdgoij/winter?rev=b5053011932a2d4e8cd32348b64b9bbee0a1fddf#b5053011932a2d4e8cd32348b64b9bbee0a1fddf"
+dependencies = [
+ "bitflags 2.13.1",
+ "buffer",
+ "miniz_oxide 0.9.1",
+ "png",
+ "thiserror 2.0.21",
+ "types",
+ "utils",
+ "vt",
+]
+
+[[package]]
 name = "addr2line"
 version = "0.25.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -471,7 +486,7 @@ dependencies = [
  "ai_onboarding",
  "anyhow",
  "async-channel 2.5.0",
- "audio",
+ "audio 0.1.0",
  "base64 0.22.1",
  "buffer_diff",
  "chrono",
@@ -1369,6 +1384,11 @@ dependencies = [
 ]
 
 [[package]]
+name = "audio"
+version = "0.1.1"
+source = "git+https://github.com/sdgoij/winter?rev=b5053011932a2d4e8cd32348b64b9bbee0a1fddf#b5053011932a2d4e8cd32348b64b9bbee0a1fddf"
+
+[[package]]
 name = "auditable-serde"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2107,7 +2127,7 @@ dependencies = [
  "addr2line 0.25.1",
  "cfg-if",
  "libc",
- "miniz_oxide",
+ "miniz_oxide 0.8.9",
  "object 0.37.3",
  "rustc-demangle",
  "windows-link 0.2.1",
@@ -2503,6 +2523,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "buffer"
+version = "0.1.1"
+source = "git+https://github.com/sdgoij/winter?rev=b5053011932a2d4e8cd32348b64b9bbee0a1fddf#b5053011932a2d4e8cd32348b64b9bbee0a1fddf"
+dependencies = [
+ "bitflags 2.13.1",
+ "types",
+ "utils",
+]
+
+[[package]]
 name = "buffer_diff"
 version = "0.1.0"
 dependencies = [
@@ -2663,7 +2693,7 @@ name = "call"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "audio",
+ "audio 0.1.0",
  "client",
  "collections",
  "feature_flags",
@@ -6064,7 +6094,7 @@ dependencies = [
  "bit_field",
  "half",
  "lebe",
- "miniz_oxide",
+ "miniz_oxide 0.8.9",
  "rayon-core",
  "smallvec",
  "zune-inflate",
@@ -6461,7 +6491,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b375d6465b98090a5f25b1c7703f3859783755aa9a80433b36e0379a3ec2f369"
 dependencies = [
  "crc32fast",
- "miniz_oxide",
+ "miniz_oxide 0.8.9",
  "zlib-rs",
 ]
 
@@ -8268,6 +8298,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "589533453244b0995c858700322199b2becb13b627df2851f64a2775d024abcf"
 dependencies = [
  "windows-sys 0.59.0",
+]
+
+[[package]]
+name = "host"
+version = "0.1.1"
+source = "git+https://github.com/sdgoij/winter?rev=b5053011932a2d4e8cd32348b64b9bbee0a1fddf#b5053011932a2d4e8cd32348b64b9bbee0a1fddf"
+dependencies = [
+ "adapter",
+ "bitflags 2.13.1",
+ "buffer",
+ "term",
+ "types",
+ "utils",
+ "vt",
 ]
 
 [[package]]
@@ -10323,7 +10367,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
- "audio",
+ "audio 0.1.0",
  "collections",
  "coreaudio-rs 0.12.1",
  "cpal",
@@ -11240,6 +11284,15 @@ checksum = "1fa76a2c86f704bdb222d66965fb3d63269ce38518b83cb0575fca855ebb6316"
 dependencies = [
  "adler2",
  "simd-adler32",
+]
+
+[[package]]
+name = "miniz_oxide"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b63fbc4a50860e98e7b2aa7804ded1db5cbc3aff9193adaff57a6931bf7c4b4c"
+dependencies = [
+ "adler2",
 ]
 
 [[package]]
@@ -13861,7 +13914,7 @@ dependencies = [
  "crc32fast",
  "fdeflate",
  "flate2",
- "miniz_oxide",
+ "miniz_oxide 0.8.9",
 ]
 
 [[package]]
@@ -16766,7 +16819,7 @@ dependencies = [
  "agent_settings",
  "agent_skills",
  "anyhow",
- "audio",
+ "audio 0.1.0",
  "client",
  "cloud_api_types",
  "codestral",
@@ -18340,6 +18393,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "term"
+version = "0.1.1"
+source = "git+https://github.com/sdgoij/winter?rev=b5053011932a2d4e8cd32348b64b9bbee0a1fddf#b5053011932a2d4e8cd32348b64b9bbee0a1fddf"
+dependencies = [
+ "adapter",
+ "types",
+ "utils",
+ "vt",
+]
+
+[[package]]
 name = "termcolor"
 version = "1.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -18381,6 +18445,7 @@ dependencies = [
  "util_macros",
  "vte",
  "windows 0.62.2",
+ "winter",
 ]
 
 [[package]]
@@ -19550,6 +19615,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 
 [[package]]
+name = "types"
+version = "0.1.1"
+source = "git+https://github.com/sdgoij/winter?rev=b5053011932a2d4e8cd32348b64b9bbee0a1fddf#b5053011932a2d4e8cd32348b64b9bbee0a1fddf"
+dependencies = [
+ "bitflags 2.13.1",
+ "utils",
+]
+
+[[package]]
 name = "ucd-trie"
 version = "0.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -19873,6 +19947,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "utils"
+version = "0.1.1"
+source = "git+https://github.com/sdgoij/winter?rev=b5053011932a2d4e8cd32348b64b9bbee0a1fddf#b5053011932a2d4e8cd32348b64b9bbee0a1fddf"
+dependencies = [
+ "bitflags 2.13.1",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "uuid"
 version = "1.18.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -20061,6 +20144,15 @@ checksum = "fb067e4cbd1ff067d1df46c9194b5de0e98efd2810bbc95c5d5e5f25a3231150"
 dependencies = [
  "cc",
  "libc",
+]
+
+[[package]]
+name = "vt"
+version = "0.1.1"
+source = "git+https://github.com/sdgoij/winter?rev=b5053011932a2d4e8cd32348b64b9bbee0a1fddf#b5053011932a2d4e8cd32348b64b9bbee0a1fddf"
+dependencies = [
+ "types",
+ "utils",
 ]
 
 [[package]]
@@ -21938,6 +22030,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "winter"
+version = "0.1.1"
+source = "git+https://github.com/sdgoij/winter?rev=b5053011932a2d4e8cd32348b64b9bbee0a1fddf#b5053011932a2d4e8cd32348b64b9bbee0a1fddf"
+dependencies = [
+ "audio 0.1.1",
+ "buffer",
+ "host",
+ "term",
+ "types",
+ "utils",
+ "windows-sys 0.61.2",
+ "winter-icon",
+]
+
+[[package]]
+name = "winter-icon"
+version = "0.1.1"
+source = "git+https://github.com/sdgoij/winter?rev=b5053011932a2d4e8cd32348b64b9bbee0a1fddf#b5053011932a2d4e8cd32348b64b9bbee0a1fddf"
+
+[[package]]
 name = "winx"
 version = "0.36.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -22821,7 +22933,7 @@ dependencies = [
  "ashpd",
  "askpass",
  "assets",
- "audio",
+ "audio 0.1.0",
  "auto_update",
  "auto_update_ui",
  "breadcrumbs",
