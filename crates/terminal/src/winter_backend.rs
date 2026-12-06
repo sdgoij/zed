@@ -97,6 +97,34 @@ impl WinterBackend {
         ))
     }
 
+    pub(crate) fn toggle_vi_mode(&mut self) {
+        self.engine.toggle_vi_mode();
+    }
+
+    pub(crate) fn vi_goto_point(&mut self, cell: (i32, i32)) {
+        self.engine.vi_goto_point(cell);
+    }
+
+    pub(crate) fn vi_motion(&mut self, motion: ::winter::vi::ViMotion) {
+        self.engine.vi_motion(motion);
+    }
+
+    pub(crate) fn vi_extend_selection(&mut self) -> Option<(i32, i32)> {
+        self.engine.vi_extend_selection()
+    }
+
+    pub(crate) fn vi_scroll(&mut self, lines: i32) {
+        self.engine.vi_scroll(lines);
+    }
+
+    pub(crate) fn vi_scroll_to_top(&mut self) {
+        self.engine.vi_scroll_to_top();
+    }
+
+    pub(crate) fn vi_scroll_to_bottom(&mut self) {
+        self.engine.vi_scroll_to_bottom();
+    }
+
     pub(crate) fn set_simple_selection(
         &mut self,
         anchor: (i32, i32),

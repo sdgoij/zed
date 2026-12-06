@@ -44,9 +44,9 @@ use crate::{
     terminal_settings::{AlternateScroll, CursorShape as SettingsCursorShape},
 };
 
-pub(super) use hyperlinks::{HyperlinkMatch, RegexSearches};
 #[cfg(feature = "winter-backend")]
 pub(super) use hyperlinks::normalize_hyperlink_match;
+pub(super) use hyperlinks::{HyperlinkMatch, RegexSearches};
 
 pub(super) type AlacrittyPty = tty::Pty;
 
@@ -321,14 +321,26 @@ pub(super) fn scroll_to_point(term: &mut AlacrittyTerm, point: Point) {
     term.scroll_to_point(point.to_alacritty());
 }
 
+#[cfg_attr(
+    feature = "winter-backend",
+    allow(dead_code, reason = "vi runs on the Winter engine")
+)]
 pub(super) fn vi_goto_point(term: &mut AlacrittyTerm, point: Point) {
     term.vi_goto_point(point.to_alacritty());
 }
 
+#[cfg_attr(
+    feature = "winter-backend",
+    allow(dead_code, reason = "vi runs on the Winter engine")
+)]
 pub(super) fn toggle_vi_mode(term: &mut AlacrittyTerm) {
     term.toggle_vi_mode();
 }
 
+#[cfg_attr(
+    feature = "winter-backend",
+    allow(dead_code, reason = "vi runs on the Winter engine")
+)]
 pub(super) fn vi_motion(term: &mut AlacrittyTerm, motion: ViMotion) {
     term.vi_motion(motion.to_alacritty());
 }
@@ -412,6 +424,10 @@ impl Scroll {
 }
 
 impl ViMotion {
+    #[cfg_attr(
+        feature = "winter-backend",
+        allow(dead_code, reason = "vi runs on the Winter engine")
+    )]
     fn to_alacritty(self) -> AlacViMotion {
         match self {
             Self::Up => AlacViMotion::Up,
@@ -1046,6 +1062,10 @@ pub(super) fn last_non_empty_lines(term: &Term<ZedListener>, line_count: usize) 
     lines
 }
 
+#[cfg_attr(
+    feature = "winter-backend",
+    allow(dead_code, reason = "vi runs on the Winter engine")
+)]
 pub(super) fn update_vi_cursor_for_scroll(term: &mut Term<ZedListener>, scroll: Scroll) {
     match scroll {
         Scroll::Delta(delta) => {
@@ -1070,6 +1090,10 @@ pub(super) fn update_vi_cursor_for_scroll(term: &mut Term<ZedListener>, scroll: 
     }
 }
 
+#[cfg_attr(
+    feature = "winter-backend",
+    allow(dead_code, reason = "vi runs on the Winter engine")
+)]
 pub(super) fn update_selection_to_vi_cursor(term: &mut Term<ZedListener>) -> Option<Point> {
     let mut selection = term.selection.take()?;
     let point = term.vi_mode_cursor.point;

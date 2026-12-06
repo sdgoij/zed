@@ -204,7 +204,7 @@ dependencies = [
 [[package]]
 name = "adapter"
 version = "0.1.1"
-source = "git+https://github.com/sdgoij/winter?rev=0327cbd68b281e6bce2ff4539a325460235e0b13#0327cbd68b281e6bce2ff4539a325460235e0b13"
+source = "git+https://github.com/sdgoij/winter?rev=6624e3541b36037e6b6374ef5a2c7e58cbe64cd8#6624e3541b36037e6b6374ef5a2c7e58cbe64cd8"
 dependencies = [
  "bitflags 2.13.1",
  "buffer",
@@ -1386,7 +1386,7 @@ dependencies = [
 [[package]]
 name = "audio"
 version = "0.1.1"
-source = "git+https://github.com/sdgoij/winter?rev=0327cbd68b281e6bce2ff4539a325460235e0b13#0327cbd68b281e6bce2ff4539a325460235e0b13"
+source = "git+https://github.com/sdgoij/winter?rev=6624e3541b36037e6b6374ef5a2c7e58cbe64cd8#6624e3541b36037e6b6374ef5a2c7e58cbe64cd8"
 
 [[package]]
 name = "auditable-serde"
@@ -2525,7 +2525,7 @@ dependencies = [
 [[package]]
 name = "buffer"
 version = "0.1.1"
-source = "git+https://github.com/sdgoij/winter?rev=0327cbd68b281e6bce2ff4539a325460235e0b13#0327cbd68b281e6bce2ff4539a325460235e0b13"
+source = "git+https://github.com/sdgoij/winter?rev=6624e3541b36037e6b6374ef5a2c7e58cbe64cd8#6624e3541b36037e6b6374ef5a2c7e58cbe64cd8"
 dependencies = [
  "bitflags 2.13.1",
  "types",
@@ -8303,7 +8303,7 @@ dependencies = [
 [[package]]
 name = "host"
 version = "0.1.1"
-source = "git+https://github.com/sdgoij/winter?rev=0327cbd68b281e6bce2ff4539a325460235e0b13#0327cbd68b281e6bce2ff4539a325460235e0b13"
+source = "git+https://github.com/sdgoij/winter?rev=6624e3541b36037e6b6374ef5a2c7e58cbe64cd8#6624e3541b36037e6b6374ef5a2c7e58cbe64cd8"
 dependencies = [
  "adapter",
  "bitflags 2.13.1",
@@ -18395,7 +18395,7 @@ dependencies = [
 [[package]]
 name = "term"
 version = "0.1.1"
-source = "git+https://github.com/sdgoij/winter?rev=0327cbd68b281e6bce2ff4539a325460235e0b13#0327cbd68b281e6bce2ff4539a325460235e0b13"
+source = "git+https://github.com/sdgoij/winter?rev=6624e3541b36037e6b6374ef5a2c7e58cbe64cd8#6624e3541b36037e6b6374ef5a2c7e58cbe64cd8"
 dependencies = [
  "adapter",
  "types",
@@ -19619,7 +19619,7 @@ checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 [[package]]
 name = "types"
 version = "0.1.1"
-source = "git+https://github.com/sdgoij/winter?rev=0327cbd68b281e6bce2ff4539a325460235e0b13#0327cbd68b281e6bce2ff4539a325460235e0b13"
+source = "git+https://github.com/sdgoij/winter?rev=6624e3541b36037e6b6374ef5a2c7e58cbe64cd8#6624e3541b36037e6b6374ef5a2c7e58cbe64cd8"
 dependencies = [
  "bitflags 2.13.1",
  "utils",
@@ -19951,7 +19951,7 @@ dependencies = [
 [[package]]
 name = "utils"
 version = "0.1.1"
-source = "git+https://github.com/sdgoij/winter?rev=0327cbd68b281e6bce2ff4539a325460235e0b13#0327cbd68b281e6bce2ff4539a325460235e0b13"
+source = "git+https://github.com/sdgoij/winter?rev=6624e3541b36037e6b6374ef5a2c7e58cbe64cd8#6624e3541b36037e6b6374ef5a2c7e58cbe64cd8"
 dependencies = [
  "bitflags 2.13.1",
  "thiserror 2.0.21",
@@ -20151,7 +20151,7 @@ dependencies = [
 [[package]]
 name = "vt"
 version = "0.1.1"
-source = "git+https://github.com/sdgoij/winter?rev=0327cbd68b281e6bce2ff4539a325460235e0b13#0327cbd68b281e6bce2ff4539a325460235e0b13"
+source = "git+https://github.com/sdgoij/winter?rev=6624e3541b36037e6b6374ef5a2c7e58cbe64cd8#6624e3541b36037e6b6374ef5a2c7e58cbe64cd8"
 dependencies = [
  "types",
  "utils",
@@ -22034,7 +22034,7 @@ dependencies = [
 [[package]]
 name = "winter"
 version = "0.1.1"
-source = "git+https://github.com/sdgoij/winter?rev=0327cbd68b281e6bce2ff4539a325460235e0b13#0327cbd68b281e6bce2ff4539a325460235e0b13"
+source = "git+https://github.com/sdgoij/winter?rev=6624e3541b36037e6b6374ef5a2c7e58cbe64cd8#6624e3541b36037e6b6374ef5a2c7e58cbe64cd8"
 dependencies = [
  "audio 0.1.1",
  "buffer",
@@ -22049,7 +22049,7 @@ dependencies = [
 [[package]]
 name = "winter-icon"
 version = "0.1.1"
-source = "git+https://github.com/sdgoij/winter?rev=0327cbd68b281e6bce2ff4539a325460235e0b13#0327cbd68b281e6bce2ff4539a325460235e0b13"
+source = "git+https://github.com/sdgoij/winter?rev=6624e3541b36037e6b6374ef5a2c7e58cbe64cd8#6624e3541b36037e6b6374ef5a2c7e58cbe64cd8"
 
 [[package]]
 name = "winx"

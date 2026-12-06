@@ -74,9 +74,13 @@ use crate::alacritty::{
     full_content_range, history_size, last_non_empty_lines, make_content, new_term, open_pty,
     palette_color, pty_options, pty_term_config, renderable_cells, resize, screen_lines,
     scroll_display, scroll_to_point, search_matches, selection_text, set_default_cursor_style,
-    set_selection as set_term_selection, shrink_to_used, toggle_vi_mode as toggle_term_vi_mode,
-    total_lines, update_selection as update_term_selection, update_selection_to_vi_cursor,
-    update_vi_cursor_for_scroll, used_lines, vi_goto_point, vi_motion,
+    set_selection as set_term_selection, shrink_to_used, total_lines,
+    update_selection as update_term_selection, used_lines,
+};
+#[cfg(not(feature = "winter-backend"))]
+use crate::alacritty::{
+    toggle_vi_mode as toggle_term_vi_mode, update_selection_to_vi_cursor,
+    update_vi_cursor_for_scroll, vi_goto_point, vi_motion,
 };
 use crate::mappings::colors::to_vte_rgb;
 use crate::mappings::keys::to_esc_str;
@@ -189,6 +193,29 @@ fn winter_kind(ty: SelectionType) -> ::winter::view::SelectionKind {
         SelectionType::Simple => ::winter::view::SelectionKind::Simple,
         SelectionType::Semantic => ::winter::view::SelectionKind::Word,
         SelectionType::Lines => ::winter::view::SelectionKind::Line,
+    }
+}
+
+#[cfg(feature = "winter-backend")]
+fn winter_vi_motion(motion: ViMotion) -> ::winter::vi::ViMotion {
+    use ::winter::vi::ViMotion as Winter;
+    match motion {
+        ViMotion::Up => Winter::Up,
+        ViMotion::Down => Winter::Down,
+        ViMotion::Left => Winter::Left,
+        ViMotion::Right => Winter::Right,
+        ViMotion::First => Winter::First,
+        ViMotion::Last => Winter::Last,
+        ViMotion::FirstOccupied => Winter::FirstOccupied,
+        ViMotion::High => Winter::High,
+        ViMotion::Middle => Winter::Middle,
+        ViMotion::Low => Winter::Low,
+        ViMotion::WordLeft => Winter::WordLeft,
+        ViMotion::WordRight => Winter::WordRight,
+        ViMotion::WordRightEnd => Winter::WordRightEnd,
+        ViMotion::Bracket => Winter::Bracket,
+        ViMotion::ParagraphUp => Winter::ParagraphUp,
+        ViMotion::ParagraphDown => Winter::ParagraphDown,
     }
 }
 
@@ -1779,6 +1806,34 @@ impl WinterShadow {
         self.backend.borrow_mut().link_at_with(cell, find)
     }
 
+    fn toggle_vi_mode(&mut self) {
+        self.backend.borrow_mut().toggle_vi_mode();
+    }
+
+    fn vi_goto_point(&mut self, cell: (i32, i32)) {
+        self.backend.borrow_mut().vi_goto_point(cell);
+    }
+
+    fn vi_motion(&mut self, motion: ::winter::vi::ViMotion) {
+        self.backend.borrow_mut().vi_motion(motion);
+    }
+
+    fn vi_extend_selection(&mut self) -> Option<(i32, i32)> {
+        self.backend.borrow_mut().vi_extend_selection()
+    }
+
+    fn vi_scroll(&mut self, lines: i32) {
+        self.backend.borrow_mut().vi_scroll(lines);
+    }
+
+    fn vi_scroll_to_top(&mut self) {
+        self.backend.borrow_mut().vi_scroll_to_top();
+    }
+
+    fn vi_scroll_to_bottom(&mut self) {
+        self.backend.borrow_mut().vi_scroll_to_bottom();
+    }
+
     #[cfg(test)]
     fn select_word_at(&mut self, cell: (i32, i32)) {
         self.backend.borrow_mut().select_word_at(cell);
@@ -2104,15 +2159,38 @@ impl Terminal {
                 self.refresh_hovered_word(mode, window, cx);
 
                 if self.vi_mode_enabled {
-                    update_vi_cursor_for_scroll(term, *scroll);
-                    if let Some(selection_head) = update_selection_to_vi_cursor(term) {
-                        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-                        if let Some(selection_text) = selection_text(term) {
-                            cx.write_to_primary(ClipboardItem::new_string(selection_text));
+                    #[cfg(feature = "winter-backend")]
+                    {
+                        let lines = self.last_content.terminal_bounds.num_lines() as i32;
+                        let extended = match &mut self.winter_shadow {
+                            Some(shadow) => {
+                                match scroll {
+                                    Scroll::Top => shadow.vi_scroll_to_top(),
+                                    Scroll::Bottom => shadow.vi_scroll_to_bottom(),
+                                    Scroll::PageUp => shadow.vi_scroll(lines),
+                                    Scroll::PageDown => shadow.vi_scroll(-lines),
+                                    Scroll::Delta(delta) => shadow.vi_scroll(*delta),
+                                }
+                                shadow.vi_extend_selection().is_some()
+                            }
+                            None => false,
+                        };
+                        if extended {
+                            cx.emit(Event::SelectionsChanged);
                         }
+                    }
+                    #[cfg(not(feature = "winter-backend"))]
+                    {
+                        update_vi_cursor_for_scroll(term, *scroll);
+                        if let Some(selection_head) = update_selection_to_vi_cursor(term) {
+                            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+                            if let Some(selection_text) = selection_text(term) {
+                                cx.write_to_primary(ClipboardItem::new_string(selection_text));
+                            }
 
-                        self.selection_head = Some(selection_head);
-                        cx.emit(Event::SelectionsChanged)
+                            self.selection_head = Some(selection_head);
+                            cx.emit(Event::SelectionsChanged)
+                        }
                     }
                 }
             }
@@ -2168,16 +2246,33 @@ impl Terminal {
             }
             InternalEvent::MoveViCursorToPoint(point) => {
                 trace!("Move vi cursor to point: point={point:?}");
+                #[cfg(feature = "winter-backend")]
+                if let Some(shadow) = &mut self.winter_shadow {
+                    let display = display_offset(term) as i32;
+                    shadow.vi_goto_point((point.column as i32, point.line + display));
+                }
+                #[cfg(not(feature = "winter-backend"))]
                 vi_goto_point(term, *point);
                 self.refresh_hovered_word(mode, window, cx);
             }
             InternalEvent::ToggleViMode => {
                 trace!("Toggling vi mode");
                 self.vi_mode_enabled = !self.vi_mode_enabled;
+                #[cfg(feature = "winter-backend")]
+                if let Some(shadow) = &mut self.winter_shadow {
+                    shadow.toggle_vi_mode();
+                }
+                #[cfg(not(feature = "winter-backend"))]
                 toggle_term_vi_mode(term);
             }
             InternalEvent::ViMotion(motion) => {
                 trace!("Performing vi motion: motion={motion:?}");
+                #[cfg(feature = "winter-backend")]
+                if let Some(shadow) = &mut self.winter_shadow {
+                    shadow.vi_motion(winter_vi_motion(*motion));
+                    shadow.vi_extend_selection();
+                }
+                #[cfg(not(feature = "winter-backend"))]
                 vi_motion(term, *motion);
             }
             InternalEvent::FindHyperlink(position, open) => {
@@ -2776,13 +2871,16 @@ impl Terminal {
         };
 
         if let Some(motion) = motion {
-            let cursor = self.last_content.cursor.point;
-            let cursor_pos = GpuiPoint {
-                x: cursor.column as f32 * self.last_content.terminal_bounds.cell_width,
-                y: cursor.line as f32 * self.last_content.terminal_bounds.line_height,
-            };
-            self.events
-                .push_back(InternalEvent::UpdateSelection(cursor_pos));
+            #[cfg(not(feature = "winter-backend"))]
+            {
+                let cursor = self.last_content.cursor.point;
+                let cursor_pos = GpuiPoint {
+                    x: cursor.column as f32 * self.last_content.terminal_bounds.cell_width,
+                    y: cursor.line as f32 * self.last_content.terminal_bounds.line_height,
+                };
+                self.events
+                    .push_back(InternalEvent::UpdateSelection(cursor_pos));
+            }
             self.events.push_back(InternalEvent::ViMotion(motion));
             return;
         }
@@ -2903,11 +3001,6 @@ impl Terminal {
             shadow.scroll_to(display_offset(&terminal) as i32);
         }
 
-        #[cfg(feature = "winter-backend")]
-        if self.vi_mode_enabled {
-            self.mirror_selection(&terminal);
-        }
-
         self.last_content = self.content_for_display(&mut terminal);
         if self.last_content.grid_lines_change == GridLinesChange::Changed {
             debug_assert!(self.last_content.last_hovered_word.is_none());
@@ -2954,11 +3047,6 @@ impl Terminal {
 
     #[cfg(feature = "winter-backend")]
     fn apply_winter_selection(&mut self, term: &AlacrittyTerm, selection: Option<&Selection>) {
-        if self.vi_mode_enabled {
-            // Vi edits the alacritty selection directly; mirror it.
-            self.mirror_selection(term);
-            return;
-        }
         let display = display_offset(term) as i32;
         let cell = |point: Point| (point.column as i32, point.line + display);
         let Some(shadow) = &mut self.winter_shadow else {
@@ -3000,10 +3088,6 @@ impl Terminal {
 
     #[cfg(feature = "winter-backend")]
     fn update_winter_selection(&mut self, term: &AlacrittyTerm, point: Point, side: SelectionSide) {
-        if self.vi_mode_enabled {
-            self.mirror_selection(term);
-            return;
-        }
         let display = display_offset(term) as i32;
         let Some(shadow) = &mut self.winter_shadow else {
             return;
@@ -3012,29 +3096,6 @@ impl Terminal {
             (point.column as i32, point.line + display),
             winter_side(side),
         );
-    }
-
-    /// Copies alacritty's settled range into Winter, in document coordinates.
-    ///
-    /// Alacritty still owns the gesture — semantic expansion, vi mode and
-    /// scroll-to-cursor all edit `term.selection` directly — so Winter follows
-    /// the range it settles on instead of re-deriving the gesture.
-    #[cfg(feature = "winter-backend")]
-    fn mirror_selection(&mut self, term: &AlacrittyTerm) {
-        let Some(shadow) = &mut self.winter_shadow else {
-            return;
-        };
-        let history = shadow.max_scroll();
-        let selection = term
-            .selection
-            .as_ref()
-            .and_then(|selection| selection.to_range(term))
-            .map(|range| ::winter::Selection {
-                anchor: (range.start.column.0 as i32, range.start.line.0 + history),
-                end: (range.end.column.0 as i32, range.end.line.0 + history),
-                block: range.is_block,
-            });
-        shadow.set_selection(selection);
     }
 
     /// The text of whatever selection is current.
@@ -5841,6 +5902,27 @@ mod tests {
 
             assert_eq!(winter.text, alacritty.text);
             assert_eq!(winter.range, alacritty.range);
+        });
+    }
+
+    /// Vi mode toggles and drives the engine without touching alacritty's.
+    #[cfg(feature = "winter-backend")]
+    #[gpui::test]
+    async fn vi_mode_toggles_on_the_engine(cx: &mut TestAppContext) {
+        let (terminal, cx) = init_terminal_test_with_window(cx, b"hello world\r\n");
+        cx.run_until_parked();
+
+        terminal.update_in(cx, |terminal, window, cx| {
+            terminal.toggle_vi_mode();
+            terminal.sync(MouseInputMode::ReportToTerminal, window, cx);
+            assert!(terminal.vi_mode_enabled());
+
+            terminal.vi_motion(&Keystroke::parse("l").expect("a keystroke"));
+            terminal.sync(MouseInputMode::ReportToTerminal, window, cx);
+
+            terminal.toggle_vi_mode();
+            terminal.sync(MouseInputMode::ReportToTerminal, window, cx);
+            assert!(!terminal.vi_mode_enabled());
         });
     }
 
