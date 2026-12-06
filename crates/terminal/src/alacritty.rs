@@ -307,10 +307,18 @@ pub(super) fn scroll_display(term: &mut AlacrittyTerm, scroll: Scroll) {
     term.scroll_display(scroll.to_alacritty());
 }
 
+#[cfg_attr(
+    feature = "winter-backend",
+    allow(dead_code, reason = "the differential test uses it")
+)]
 pub(super) fn set_selection(term: &mut AlacrittyTerm, selection: Option<&Selection>) {
     term.selection = selection.map(Selection::to_alacritty);
 }
 
+#[cfg_attr(
+    feature = "winter-backend",
+    allow(dead_code, reason = "the differential test uses it")
+)]
 pub(super) fn update_selection(
     term: &mut AlacrittyTerm,
     point: Point,
@@ -324,6 +332,10 @@ pub(super) fn update_selection(
     true
 }
 
+#[cfg_attr(
+    feature = "winter-backend",
+    allow(dead_code, reason = "the alacritty fallback and its tests use it")
+)]
 pub(super) fn selection_text(term: &AlacrittyTerm) -> Option<String> {
     term.selection_to_string()
 }

@@ -73,11 +73,14 @@ use crate::alacritty::{
     cursor_line, display_only_term_config, find_from_terminal_point, full_content_range,
     history_size, last_non_empty_lines, make_content, new_term, open_pty, palette_color,
     pty_options, pty_term_config, renderable_cells, resize, screen_lines, search_matches,
-    selection_text, set_default_cursor_style, set_selection as set_term_selection, shrink_to_used,
-    total_lines, update_selection as update_term_selection, used_lines,
+    set_default_cursor_style, shrink_to_used, total_lines, used_lines,
 };
 #[cfg(not(feature = "winter-backend"))]
 use crate::alacritty::{display_offset, scroll_display, scroll_to_point};
+#[cfg(not(feature = "winter-backend"))]
+use crate::alacritty::{
+    selection_text, set_selection as set_term_selection, update_selection as update_term_selection,
+};
 #[cfg(not(feature = "winter-backend"))]
 use crate::alacritty::{
     toggle_vi_mode as toggle_term_vi_mode, update_selection_to_vi_cursor,
@@ -2672,6 +2675,26 @@ impl Terminal {
     }
 
     pub fn select_all(&mut self) {
+        #[cfg(feature = "winter-backend")]
+        if self.winter_shadow.is_some() {
+            let range = {
+                let content = &self.last_content;
+                let history = content.total_lines.saturating_sub(content.screen_lines) as i32;
+                Range::new(
+                    Point {
+                        line: -history,
+                        column: 0,
+                    },
+                    Point {
+                        line: content.screen_lines.saturating_sub(1) as i32,
+                        column: content.columns.saturating_sub(1),
+                    },
+                )
+            };
+            self.set_selection(Some(Selection::simple_range(range)));
+            return;
+        }
+
         let term = self.term.lock();
         let range = full_content_range(&term);
         drop(term);
@@ -3264,11 +3287,8 @@ impl Terminal {
         }
     }
 
-    /// The content the next frame paints.
-    ///
-    /// With the Winter backend the cells, cursor and modes come from its
-    /// snapshot; selection, hover and the line-change flag still come from the
-    /// alacritty term, which is fed the same bytes in the same coordinates.
+    /// The content the next frame paints, built entirely from the engine's
+    /// snapshot (cells, cursor, modes and selection).
     #[cfg(feature = "winter-backend")]
     fn content_for_display(&mut self, term: &mut AlacrittyTerm) -> Content {
         let Some(shadow) = &mut self.winter_shadow else {
@@ -3278,12 +3298,15 @@ impl Terminal {
         shadow.content(self.last_content.terminal_bounds, &self.last_content)
     }
 
-    /// Applies the selection to the alacritty term and, outside vi mode, seeds
-    /// the engine's own gesture.
+    /// Applies the selection to the emulator that owns it.
     fn apply_selection(&mut self, term: &mut AlacrittyTerm, selection: Option<&Selection>) {
+        #[cfg(not(feature = "winter-backend"))]
         set_term_selection(term, selection);
         #[cfg(feature = "winter-backend")]
-        self.apply_winter_selection(selection);
+        {
+            let _ = term;
+            self.apply_winter_selection(selection);
+        }
     }
 
     #[cfg(feature = "winter-backend")]
@@ -3324,38 +3347,39 @@ impl Terminal {
         point: Point,
         side: SelectionSide,
     ) -> bool {
-        let updated = update_term_selection(term, point, side);
-        #[cfg(feature = "winter-backend")]
-        if updated {
-            self.update_winter_selection(point, side);
+        #[cfg(not(feature = "winter-backend"))]
+        {
+            update_term_selection(term, point, side)
         }
-        updated
+        #[cfg(feature = "winter-backend")]
+        {
+            let _ = term;
+            self.update_winter_selection(point, side)
+        }
     }
 
     #[cfg(feature = "winter-backend")]
-    fn update_winter_selection(&mut self, point: Point, side: SelectionSide) {
+    fn update_winter_selection(&mut self, point: Point, side: SelectionSide) -> bool {
         let display = {
             let Some(shadow) = self.winter_shadow.as_ref() else {
-                return;
+                return false;
             };
             shadow.current_scroll()
         };
         let Some(shadow) = &mut self.winter_shadow else {
-            return;
+            return false;
         };
         shadow.drag_selection(
             (point.column as i32, point.line + display),
             winter_side(side),
         );
+        true
     }
 
     /// The text of whatever selection is current.
     #[cfg(feature = "winter-backend")]
     fn compute_selection_text(&self) -> Option<String> {
-        match &self.winter_shadow {
-            Some(shadow) => shadow.selection_text(),
-            None => selection_text(&self.term.lock_unfair()),
-        }
+        self.winter_shadow.as_ref()?.selection_text()
     }
 
     #[cfg(not(feature = "winter-backend"))]
@@ -6046,10 +6070,15 @@ mod tests {
             for ty in [SelectionType::Semantic, SelectionType::Lines] {
                 let selection =
                     Selection::new(ty, Point { line: 0, column: 2 }, SelectionSide::Left);
-                terminal.set_selection(Some(selection));
+                terminal.set_selection(Some(selection.clone()));
                 terminal.sync(MouseInputMode::ReportToTerminal, window, cx);
 
-                let alacritty = make_content(&terminal.term.lock_unfair(), &terminal.last_content);
+                let alacritty = {
+                    let term = terminal.term.clone();
+                    let mut term = term.lock();
+                    crate::alacritty::set_selection(&mut term, Some(&selection));
+                    make_content(&term, &terminal.last_content)
+                };
                 assert!(
                     alacritty.selection.is_some(),
                     "{ty:?} should expand to a range"
@@ -6080,10 +6109,14 @@ mod tests {
                     },
                     SelectionSide::Left,
                 );
-                terminal.set_selection(Some(selection));
+                terminal.set_selection(Some(selection.clone()));
                 terminal.sync(MouseInputMode::ReportToTerminal, window, cx);
-                let expected =
-                    make_content(&terminal.term.lock_unfair(), &terminal.last_content).selection;
+                let expected = {
+                    let term = terminal.term.clone();
+                    let mut term = term.lock();
+                    crate::alacritty::set_selection(&mut term, Some(&selection));
+                    make_content(&term, &terminal.last_content).selection
+                };
 
                 let bounds = terminal.last_content.terminal_bounds;
                 let shadow = terminal.winter_shadow.as_mut().expect("a winter shadow");
@@ -6100,6 +6133,10 @@ mod tests {
     #[cfg(feature = "winter-backend")]
     #[gpui::test]
     async fn the_winter_drag_matches_alacritty(cx: &mut TestAppContext) {
+        use crate::alacritty::{
+            set_selection as set_term_selection, update_selection as update_term_selection,
+        };
+
         let (terminal, cx) = init_terminal_test_with_window(cx, b"hello world\r\nsecond line\r\n");
         cx.run_until_parked();
 
