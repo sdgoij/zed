@@ -1434,7 +1434,13 @@ Both paths become simpler:
   reports (`Engine::mouse`) for every tracking mode in the default, SGR and UTF-8 formats; a
   differential test holds the bytes equal to Zed's encoder with each modifier set. A multi-line
   wheel turn is sent one notch per event, and Zed's bytes remain the fallback when the engine
-  declines an event. Focus reporting still uses Zed's bytes.
+  declines an event.
+- **Focus, paste and alternate scroll.** `Engine::focus` reports changes and returns the bytes it
+  sent, `Engine::paste` filters the clipboard text and adds the bracket frame, and a wheel turn on
+  the alternate screen goes through `Engine::mouse`. Paste therefore applies Winter's filter
+  (control codes dropped, line endings normalised to CR), a deliberate change from Zed's simpler
+  one, and alternate scroll follows DECCKM (SS3 in application-cursor mode, CSI otherwise). Zed's
+  bytes remain the fallback when the engine declines.
 - **Keyboard encoding.** Under the feature `try_keystroke` maps a GPUI keystroke to
   `winter::input::Event` and lets `Engine::key` encode it, keeping the handled decision, the
   input log and the cwd-boundary bookkeeping in Zed; a printable key still arrives through the

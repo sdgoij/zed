@@ -66,6 +66,10 @@ impl WinterBackend {
         self.engine.mouse(event)
     }
 
+    pub(crate) fn paste(&mut self, text: &str) -> String {
+        self.engine.paste(text)
+    }
+
     /// Drops the history and lifts the cursor's line to the top.
     pub(crate) fn clear_saved_screen(&mut self) {
         self.engine.clear_saved_screen();
@@ -183,8 +187,8 @@ impl WinterBackend {
     }
 
     /// Tells the program whether the pane has focus (DECSET 1004).
-    pub(crate) fn focus(&mut self, focused: bool) {
-        self.engine.focus(focused);
+    pub(crate) fn focus(&mut self, focused: bool) -> Option<String> {
+        self.engine.focus(focused)
     }
 
     pub(crate) fn set_alternate_scroll(&mut self, alternate: AlternateScroll) {
@@ -1168,6 +1172,52 @@ mod tests {
             failures.len(),
             failures.join("\n")
         );
+    }
+
+    #[test]
+    fn paste_is_filtered_and_framed_by_the_engine() {
+        let (mut backend, queue) = backend(8, 2);
+        queue.feed(b"\x1b[?2004h");
+        backend.pump();
+
+        let bytes = backend.paste("a\x1bb\nc");
+
+        assert_eq!(bytes, "\x1b[200~ab\rc\x1b[201~");
+        assert_eq!(String::from_utf8_lossy(&queue.take_written()), bytes);
+    }
+
+    #[test]
+    fn focus_reports_once_for_a_program_that_asked() {
+        let (mut backend, queue) = backend(8, 2);
+        queue.feed(b"\x1b[?1004h");
+        backend.pump();
+
+        assert_eq!(backend.focus(true).as_deref(), Some("\x1b[I"));
+        assert_eq!(backend.focus(true), None);
+        assert_eq!(backend.focus(false).as_deref(), Some("\x1b[O"));
+        assert_eq!(queue.take_written(), b"\x1b[I\x1b[O");
+    }
+
+    #[test]
+    fn the_alternate_screen_turns_the_wheel_into_cursor_keys() {
+        let (mut backend, queue) = backend(8, 2);
+        queue.feed(b"\x1b[?1049h");
+        backend.set_alternate_scroll(AlternateScroll::On);
+        backend.pump();
+
+        let origin = Point { line: 0, column: 0 };
+        let wheel_up = mouse_event(origin, crate::MouseKind::Wheel(1), gpui::Modifiers::none())
+            .expect("a wheel event");
+        assert!(backend.mouse(&wheel_up));
+        assert_eq!(queue.take_written(), b"\x1b[A");
+
+        // Application-cursor mode selects the SS3 form.
+        queue.feed(b"\x1b[?1h");
+        backend.pump();
+        let wheel_down = mouse_event(origin, crate::MouseKind::Wheel(-1), gpui::Modifiers::none())
+            .expect("a wheel event");
+        assert!(backend.mouse(&wheel_down));
+        assert_eq!(queue.take_written(), b"\x1bOB");
     }
 
     #[test]

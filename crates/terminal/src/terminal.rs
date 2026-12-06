@@ -1784,6 +1784,14 @@ impl WinterShadow {
         self.backend.borrow_mut().mouse(event)
     }
 
+    fn focus(&mut self, focused: bool) -> Option<String> {
+        self.backend.borrow_mut().focus(focused)
+    }
+
+    fn paste(&mut self, text: &str) -> String {
+        self.backend.borrow_mut().paste(text)
+    }
+
     fn pump(&mut self) {
         self.backend.borrow_mut().pump();
     }
@@ -2697,12 +2705,19 @@ impl Terminal {
         }
     }
 
+    /// Records a write, for tests that inspect what reached the pty.
+    fn log_pty_write(&mut self, bytes: Vec<u8>) {
+        #[cfg(any(test, feature = "test-support"))]
+        self.pty_write_log.borrow_mut().push(bytes);
+        #[cfg(not(any(test, feature = "test-support")))]
+        let _ = bytes;
+    }
+
     /// Write the Input payload to the PTY, if applicable.
     /// (This is a no-op for display-only terminals.)
     fn write_to_pty(&mut self, input: impl Into<Cow<'static, [u8]>>) {
         let input = input.into();
-        #[cfg(any(test, feature = "test-support"))]
-        self.pty_write_log.borrow_mut().push(input.to_vec());
+        self.log_pty_write(input.to_vec());
         #[cfg(feature = "winter-backend")]
         if matches!(&self.terminal_type, TerminalType::Pty { .. })
             && let Some(shadow) = &mut self.winter_shadow
@@ -2863,8 +2878,7 @@ impl Terminal {
         self.keyboard_input_sent = true;
         self.complete_init_command_startup_handshake();
         self.note_input(encoded);
-        #[cfg(any(test, feature = "test-support"))]
-        self.pty_write_log.borrow_mut().push(encoded.to_vec());
+        self.log_pty_write(encoded.to_vec());
         if let Some(shadow) = &mut self.winter_shadow {
             shadow.key(event);
         }
@@ -2902,8 +2916,7 @@ impl Terminal {
             }
         }
         if sent_any {
-            #[cfg(any(test, feature = "test-support"))]
-            self.pty_write_log.borrow_mut().push(encoded);
+            self.log_pty_write(encoded);
         } else {
             // The engine did not report it (its modes can lag a test fixture
             // that sets them directly), so keep Zed's report.
@@ -2920,6 +2933,52 @@ impl Terminal {
         encoded: Vec<u8>,
     ) {
         self.write_to_pty(encoded);
+    }
+
+    /// Turns a wheel turn on the alternate screen into cursor keys.
+    #[cfg(feature = "winter-backend")]
+    fn write_alternate_scroll(&mut self, point: Point, lines: i32, modifiers: Modifiers) {
+        if self.winter_shadow.is_none() {
+            self.write_to_pty(alt_scroll(lines));
+            return;
+        }
+        let Some(event) =
+            crate::winter_backend::mouse_event(point, MouseKind::Wheel(lines), modifiers)
+        else {
+            self.write_to_pty(alt_scroll(lines));
+            return;
+        };
+
+        let repeats = lines.unsigned_abs();
+        let mut sent_any = false;
+        if let Some(shadow) = self.winter_shadow.as_mut() {
+            for _ in 0..repeats {
+                sent_any |= shadow.mouse(&event);
+            }
+        }
+        if !sent_any {
+            self.write_to_pty(alt_scroll(lines));
+            return;
+        }
+
+        // The engine follows DECCKM: SS3 while the cursor keys are in
+        // application mode, CSI otherwise.
+        let intro = if self.last_content.mode.contains(Modes::APP_CURSOR) {
+            b'O'
+        } else {
+            b'['
+        };
+        let final_byte = if lines > 0 { b'A' } else { b'B' };
+        let mut encoded = Vec::with_capacity(repeats as usize * 3);
+        for _ in 0..repeats {
+            encoded.extend_from_slice(&[0x1b, intro, final_byte]);
+        }
+        self.log_pty_write(encoded);
+    }
+
+    #[cfg(not(feature = "winter-backend"))]
+    fn write_alternate_scroll(&mut self, _point: Point, lines: i32, _modifiers: Modifiers) {
+        self.write_to_pty(alt_scroll(lines));
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -3096,6 +3155,21 @@ impl Terminal {
 
     ///Paste text into the terminal
     pub fn paste(&mut self, text: &str) {
+        // The engine filters the text (control codes, line endings) and adds
+        // the bracket frame; move the same bookkeeping `input` would do.
+        #[cfg(feature = "winter-backend")]
+        if self.winter_shadow.is_some() {
+            let bytes = match self.winter_shadow.as_mut() {
+                Some(shadow) => shadow.paste(text),
+                None => String::new(),
+            };
+            self.keyboard_input_sent = true;
+            self.complete_init_command_startup_handshake();
+            self.note_input(bytes.as_bytes());
+            self.log_pty_write(bytes.into_bytes());
+            return;
+        }
+
         let paste_text = if self.last_content.mode.contains(Modes::BRACKETED_PASTE) {
             format!("{}{}{}", "\x1b[200~", text.replace('\x1b', ""), "\x1b[201~")
         } else {
@@ -3257,12 +3331,26 @@ impl Terminal {
     }
 
     pub fn focus_in(&mut self) {
+        #[cfg(feature = "winter-backend")]
+        if let Some(shadow) = &mut self.winter_shadow {
+            if let Some(bytes) = shadow.focus(true) {
+                self.log_pty_write(bytes.into_bytes());
+            }
+            return;
+        }
         if self.last_content.mode.contains(Modes::FOCUS_IN_OUT) {
             self.write_to_pty("\x1b[I".as_bytes());
         }
     }
 
     pub fn focus_out(&mut self) {
+        #[cfg(feature = "winter-backend")]
+        if let Some(shadow) = &mut self.winter_shadow {
+            if let Some(bytes) = shadow.focus(false) {
+                self.log_pty_write(bytes.into_bytes());
+            }
+            return;
+        }
         if self.last_content.mode.contains(Modes::FOCUS_IN_OUT) {
             self.write_to_pty("\x1b[O".as_bytes());
         }
@@ -3669,7 +3757,12 @@ impl Terminal {
                     .contains(Modes::ALT_SCREEN | Modes::ALTERNATE_SCROLL)
                 && !e.shift
             {
-                self.write_to_pty(alt_scroll(scroll_lines));
+                let point = grid_point(
+                    e.position - self.last_content.terminal_bounds.bounds.origin,
+                    self.last_content.terminal_bounds,
+                    self.last_content.display_offset,
+                );
+                self.write_alternate_scroll(point, scroll_lines, e.modifiers);
             } else {
                 self.events
                     .push_back(InternalEvent::Scroll(Scroll::Delta(scroll_lines)));
