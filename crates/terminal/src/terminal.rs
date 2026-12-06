@@ -1,9 +1,8 @@
+mod hyperlinks;
 mod mappings;
 
-mod alacritty;
 mod pty_info;
 pub mod terminal_settings;
-mod winter;
 mod winter_backend;
 
 #[cfg(not(windows))]
@@ -60,11 +59,7 @@ use gpui::{
     Point as GpuiPoint, Rgba, ScrollEvent, Size, Task, TouchPhase, Window, actions, black, px,
 };
 
-#[cfg(not(windows))]
-use crate::alacritty::current_child_signal_mask;
-use crate::alacritty::{
-    AlacrittyCell, AlacrittyHyperlink, HyperlinkMatch, RegexSearches, open_pty, pty_options,
-};
+use crate::hyperlinks::{HyperlinkMatch, RegexSearches};
 use crate::mappings::keys::to_esc_str;
 
 /// Process-wide flag set by headless hosts (e.g. the eval CLI) that have no
@@ -82,6 +77,35 @@ impl HeadlessTerminal {
     pub fn is_enabled(cx: &App) -> bool {
         cx.try_global::<Self>().is_some_and(|headless| headless.0)
     }
+}
+
+/// The cells that end a word for semantic selection: alacritty's default set
+/// with `─` added, which is what Zed's terminal config uses.
+pub(crate) const ZED_SEMANTIC_ESCAPE_CHARS: &str = ",│`|:\"' ()[]{}<>\t─";
+
+/// The calling thread's signal mask, captured so the client can inherit it.
+#[cfg(not(windows))]
+pub(crate) type ChildSignalMask = libc::sigset_t;
+
+/// Captures the calling thread's current signal mask.
+///
+/// The client is forked from this thread, so it inherits whatever mask the
+/// executor runs under. Capturing the mask lets the spawn apply the
+/// foreground thread's mask around the fork instead of handing the shell the
+/// executor's blocked signals.
+#[cfg(not(windows))]
+fn current_child_signal_mask() -> std::io::Result<ChildSignalMask> {
+    let mut mask = unsafe { std::mem::zeroed::<ChildSignalMask>() };
+    // `pthread_sigmask` only writes the kernel-relevant part of `sigset_t`; zero
+    // the padding first so the mask is deterministic.
+    if unsafe { libc::sigemptyset(&mut mask) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let result = unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, std::ptr::null(), &mut mask) };
+    if result != 0 {
+        return Err(std::io::Error::from_raw_os_error(result));
+    }
+    Ok(mask)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -113,7 +137,7 @@ enum ViMotion {
     ParagraphDown,
 }
 
-use crate::alacritty::normalize_hyperlink_match;
+use crate::hyperlinks::normalize_hyperlink_match;
 
 #[derive(Clone, Debug)]
 pub struct Search {
@@ -420,18 +444,183 @@ impl Handler for PlainAnsiTextHandler {
 
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct Hyperlink {
-    data: HyperlinkData,
+    id: Option<Arc<str>>,
+    uri: Arc<str>,
+}
+
+/// A cell's style bits, as the projection names them.
+///
+/// This replaces the borrowed alacritty flag set now that the engine is the
+/// only emulator: the projection builds it from a Winter attribute and the view
+/// reads it back.
+#[derive(Debug, Default, Clone, Copy, Eq, PartialEq)]
+pub(crate) struct CellStyle {
+    pub(crate) bold: bool,
+    pub(crate) dim: bool,
+    pub(crate) italic: bool,
+    pub(crate) strikeout: bool,
+    pub(crate) inverse: bool,
+    pub(crate) wide_char_spacer: bool,
+    pub(crate) underline: CellUnderline,
+}
+
+#[derive(Debug, Default, Clone, Copy, Eq, PartialEq)]
+pub(crate) enum CellUnderline {
+    #[default]
+    None,
+    Single,
+    Double,
+    Curly,
+    Dotted,
+    Dashed,
+}
+
+impl CellStyle {
+    pub(crate) fn has_underline(&self) -> bool {
+        self.underline != CellUnderline::None
+    }
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
-enum HyperlinkData {
-    Alacritty(AlacrittyHyperlink),
-    Owned { id: Option<Arc<str>>, uri: Arc<str> },
+pub struct Cell {
+    character: char,
+    foreground: Color,
+    background: Color,
+    zerowidth: Vec<char>,
+    hyperlink: Option<Hyperlink>,
+    style: CellStyle,
 }
 
-#[derive(Default, Debug, Clone, Eq, PartialEq)]
-pub struct Cell {
-    cell: AlacrittyCell,
+impl Default for Cell {
+    fn default() -> Self {
+        Self {
+            character: ' ',
+            foreground: Color::Named(NamedColor::Foreground),
+            background: Color::Named(NamedColor::Background),
+            zerowidth: Vec::new(),
+            hyperlink: None,
+            style: CellStyle::default(),
+        }
+    }
+}
+
+impl Cell {
+    pub(crate) fn new(
+        character: char,
+        foreground: Color,
+        background: Color,
+        style: CellStyle,
+        hyperlink: Option<Hyperlink>,
+    ) -> Self {
+        Self {
+            character,
+            foreground,
+            background,
+            zerowidth: Vec::new(),
+            hyperlink,
+            style,
+        }
+    }
+
+    pub(crate) fn style_mut(&mut self) -> &mut CellStyle {
+        &mut self.style
+    }
+
+    #[inline]
+    pub fn character(&self) -> char {
+        self.character
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_character(&mut self, character: char) {
+        self.character = character;
+    }
+
+    pub(crate) fn push_zerowidth(&mut self, character: char) {
+        self.zerowidth.push(character);
+    }
+
+    #[inline]
+    pub fn foreground(&self) -> Color {
+        self.foreground
+    }
+
+    #[inline]
+    pub fn background(&self) -> Color {
+        self.background
+    }
+
+    #[inline]
+    pub fn zerowidth(&self) -> Option<&[char]> {
+        (!self.zerowidth.is_empty()).then_some(self.zerowidth.as_slice())
+    }
+
+    #[inline]
+    pub fn hyperlink(&self) -> Option<Hyperlink> {
+        self.hyperlink.clone()
+    }
+
+    #[inline]
+    pub fn is_inverse(&self) -> bool {
+        self.style.inverse
+    }
+
+    #[inline]
+    pub fn is_wide_char_spacer(&self) -> bool {
+        self.style.wide_char_spacer
+    }
+
+    #[inline]
+    pub fn is_dim(&self) -> bool {
+        self.style.dim
+    }
+
+    #[inline]
+    pub fn has_underline(&self) -> bool {
+        self.style.has_underline()
+    }
+
+    #[inline]
+    pub fn has_undercurl(&self) -> bool {
+        self.style.underline == CellUnderline::Curly
+    }
+
+    #[inline]
+    pub fn has_strikeout(&self) -> bool {
+        self.style.strikeout
+    }
+
+    #[inline]
+    pub fn is_bold(&self) -> bool {
+        self.style.bold
+    }
+
+    #[inline]
+    pub fn is_italic(&self) -> bool {
+        self.style.italic
+    }
+
+    #[inline]
+    pub fn has_visible_style_modifier(&self) -> bool {
+        self.style.has_underline() || self.style.inverse || self.style.strikeout
+    }
+}
+
+impl Hyperlink {
+    pub fn new<T: ToString>(id: Option<T>, uri: String) -> Self {
+        Self {
+            id: id.map(|id| Arc::from(id.to_string())),
+            uri: Arc::from(uri),
+        }
+    }
+
+    pub fn id(&self) -> Option<&str> {
+        self.id.as_deref()
+    }
+
+    pub fn uri(&self) -> &str {
+        &self.uri
+    }
 }
 
 pub struct RenderableCells {
@@ -440,6 +629,30 @@ pub struct RenderableCells {
 
 enum RenderableCellsInner {
     Owned(std::vec::IntoIter<IndexedCell>),
+}
+
+impl RenderableCells {
+    pub(crate) fn from_owned(cells: Vec<IndexedCell>) -> Self {
+        Self {
+            cells: RenderableCellsInner::Owned(cells.into_iter()),
+        }
+    }
+}
+
+impl Iterator for RenderableCells {
+    type Item = IndexedCell;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match &mut self.cells {
+            RenderableCellsInner::Owned(cells) => cells.next(),
+        }
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        match &self.cells {
+            RenderableCellsInner::Owned(cells) => cells.size_hint(),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -701,16 +914,13 @@ mod domain_tests {
     }
 
     #[test]
-    fn terminal_cell_clone_shares_extra_storage() {
+    fn a_cell_clone_keeps_its_zero_width_characters() {
         let mut cell = Cell::default();
         cell.push_zerowidth('a');
 
         let clone = cell.clone();
 
-        match (&cell.cell.extra, &clone.cell.extra) {
-            (Some(extra), Some(clone_extra)) => assert!(Arc::ptr_eq(extra, clone_extra)),
-            _ => panic!("expected extra storage on both cells"),
-        }
+        assert_eq!(clone.zerowidth(), Some(&['a'][..]));
     }
 }
 
@@ -1334,29 +1544,62 @@ impl TerminalBuilder {
                 }
                 (TerminalType::DisplayOnly, Some(subprocess))
             } else {
-                let alacritty_shell = shell_params.as_ref().map(|params| {
-                    (
+                let (program, args) = match &shell_params {
+                    Some(params) => (
                         params.program.clone(),
                         params.args.clone().unwrap_or_default(),
-                    )
+                    ),
+                    None => (util::shell::get_system_shell(), Vec::new()),
+                };
+                let mut command = ::winter::session::PtyCommand::new(program).args(args);
+                if let Some(directory) = working_directory.as_ref() {
+                    command = command.current_dir(directory);
+                }
+                if !env.is_empty() {
+                    command = command.envs(env.clone());
+                }
+
+                let wake = move || {
+                    if let Err(error) =
+                        events_tx.unbounded_send(PtyEvent::Event(TerminalBackendEvent::Wakeup, 0))
+                    {
+                        log::debug!("terminal wakeup dropped: {error}");
+                    }
+                };
+
+                // The client is created on a background thread; give it the
+                // foreground thread's signal mask so it does not inherit the
+                // executor's masked signals and lose Ctrl-C.
+                #[cfg(not(windows))]
+                let previous_mask = child_signal_mask.map(|mask| {
+                    let mut previous = unsafe { std::mem::zeroed() };
+                    let result =
+                        unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, &mask, &mut previous) };
+                    if result != 0 {
+                        log::warn!(
+                            "failed to apply the terminal signal mask: {}",
+                            std::io::Error::from_raw_os_error(result)
+                        );
+                    }
+                    previous
                 });
-                let pty_options = pty_options(
-                    alacritty_shell,
-                    working_directory.clone(),
-                    env.clone(),
-                    // We pass in the foreground thread's signal mask to the child process via pty_options,
-                    // so terminal construction can run on a background thread without breaking Ctrl-C and other signals
-                    // otherwise the terminal would inherit the background executor's signal mask which blocks
-                    // some terminal signals
-                    #[cfg(not(windows))]
-                    child_signal_mask,
-                    #[cfg(windows)]
-                    shell_kind.tty_escape_args(),
+
+                let session = ::winter::session::Session::spawn_with(
+                    &command,
+                    ::winter::session::PtySize::default(),
+                    wake,
                 );
 
-                //Setup the pty...
-                let pty = match open_pty(&pty_options, TerminalBounds::default(), window_id) {
-                    Ok(pty) => pty,
+                #[cfg(not(windows))]
+                if let Some(previous) = previous_mask {
+                    // SAFETY: `previous` is the mask `pthread_sigmask` wrote.
+                    unsafe {
+                        libc::pthread_sigmask(libc::SIG_SETMASK, &previous, std::ptr::null_mut())
+                    };
+                }
+
+                let session = match session {
+                    Ok(session) => session,
                     Err(error) => {
                         bail!(TerminalError {
                             directory: working_directory,
@@ -1368,29 +1611,27 @@ impl TerminalBuilder {
                     }
                 };
 
-                let pty_info = PtyProcessInfo::new(ProcessIdGetter::from(&pty));
-
-                //And connect them together
-                let resources = {
-                    let metrics = Arc::new(crate::winter::CellMetrics::default());
-                    let (connection, _inject, reader) = crate::winter::ZedConnection::spawn(
-                        pty,
-                        metrics.clone(),
-                        events_tx,
-                        pty_options.drain_on_exit,
-                    )?;
-                    winter_shadow = Some(WinterShadow::new_pty(
-                        connection,
-                        metrics,
-                        TerminalBounds::default(),
-                        cursor_shape,
-                        alternate_scroll,
-                    ));
-                    PtyResources::Winter { _reader: reader }
+                let pid_getter = {
+                    #[cfg(unix)]
+                    {
+                        ProcessIdGetter::new(session.master_fd(), session.process_id())
+                    }
+                    #[cfg(windows)]
+                    {
+                        ProcessIdGetter::new(session.process_handle() as i32, session.process_id())
+                    }
                 };
+                let pty_info = PtyProcessInfo::new(pid_getter);
+
+                winter_shadow = Some(WinterShadow::new_pty(
+                    Box::new(session),
+                    TerminalBounds::default(),
+                    cursor_shape,
+                    alternate_scroll,
+                ));
                 (
                     TerminalType::Pty {
-                        resources,
+                        resources: PtyResources::Winter,
                         info: Arc::new(pty_info),
                     },
                     None,
@@ -1589,11 +1830,9 @@ impl TerminalBuilder {
 /// Separates retained PTY process metadata from resources needed only while
 /// the terminal is live.
 enum PtyResources {
-    /// A Winter reader owns the pty; dropping the engine closes its command
-    /// channel and stops the thread.
-    Winter {
-        _reader: std::thread::JoinHandle<()>,
-    },
+    /// Winter's session owns the pty; the engine keeps it alive until the
+    /// child exits or the terminal is dropped.
+    Winter,
     Released,
 }
 
@@ -1617,8 +1856,6 @@ struct WinterShadow {
     /// The queue a display-only terminal is fed through; a pty's bytes arrive
     /// through the connection instead.
     queue: Option<::winter::term_connection::Queue>,
-    /// The pty's cell size, which its resize needs and Winter's does not take.
-    metrics: Arc<crate::winter::CellMetrics>,
     cursor_shape: SettingsCursorShape,
     alternate_scroll: AlternateScroll,
 }
@@ -1638,28 +1875,25 @@ impl WinterShadow {
                 alternate_scroll,
             )),
             queue: Some(queue),
-            metrics: Arc::new(crate::winter::CellMetrics::default()),
             cursor_shape,
             alternate_scroll,
         }
     }
 
     fn new_pty(
-        connection: crate::winter::ZedConnection,
-        metrics: Arc<crate::winter::CellMetrics>,
+        connection: Box<dyn ::winter::term_connection::Connection>,
         bounds: TerminalBounds,
         cursor_shape: SettingsCursorShape,
         alternate_scroll: AlternateScroll,
     ) -> Self {
         Self {
             backend: std::cell::RefCell::new(Self::backend(
-                Box::new(connection),
+                connection,
                 bounds,
                 cursor_shape,
                 alternate_scroll,
             )),
             queue: None,
-            metrics,
             cursor_shape,
             alternate_scroll,
         }
@@ -1678,7 +1912,7 @@ impl WinterShadow {
         );
         backend.set_default_cursor_style(cursor_shape);
         backend.set_alternate_scroll(alternate_scroll);
-        backend.set_semantic_escape_chars(crate::alacritty::ZED_SEMANTIC_ESCAPE_CHARS);
+        backend.set_semantic_escape_chars(ZED_SEMANTIC_ESCAPE_CHARS);
         backend
     }
 
@@ -1726,10 +1960,6 @@ impl WinterShadow {
     }
 
     fn resize(&mut self, bounds: TerminalBounds) {
-        self.metrics.set(
-            f32::from(bounds.cell_width).clamp(0., f32::from(u16::MAX)) as u16,
-            f32::from(bounds.line_height).clamp(0., f32::from(u16::MAX)) as u16,
-        );
         self.backend.borrow_mut().resize(
             bounds.num_columns().max(1) as i32,
             bounds.num_lines().max(1) as i32,
@@ -2046,6 +2276,20 @@ impl Terminal {
                 if let TerminalType::Pty { info, .. } = &self.terminal_type {
                     info.emit_title_changed_if_changed(cx);
                 }
+
+                // Drain the engine here as well as in `sync`: a terminal whose
+                // task just ended must report it even when no frame has been
+                // painted since the wakeup.
+                let events = match &mut self.winter_shadow {
+                    Some(shadow) => {
+                        shadow.pump();
+                        shadow.take_events()
+                    }
+                    None => Vec::new(),
+                };
+                for event in events {
+                    self.handle_winter_event(event, cx);
+                }
             }
             TerminalBackendEvent::ChildExit(exit_status) => {
                 self.register_task_finished(Some(exit_status), cx);
@@ -2088,10 +2332,14 @@ impl Terminal {
                 }
             }
             TerminalEvent::SelectionsChanged => cx.emit(Event::SelectionsChanged),
-            // The pty reader reports the exit, and OSC 7/777 are not wired yet.
-            TerminalEvent::WorkingDirectoryChanged(_)
-            | TerminalEvent::Notification { .. }
-            | TerminalEvent::Exited { .. } => {}
+            // A pty terminal's reader has no event channel of its own, so the
+            // engine's report is the only exit signal it gets.
+            TerminalEvent::Exited { code } => {
+                let status = exit_status_from_code(code);
+                self.register_task_finished(status, cx);
+            }
+            // OSC 7/777 are not wired yet.
+            TerminalEvent::WorkingDirectoryChanged(_) | TerminalEvent::Notification { .. } => {}
         }
     }
 
@@ -3848,8 +4096,8 @@ impl Terminal {
 
         match released {
             PtyResources::Released => return,
-            PtyResources::Winter { .. } => {
-                // The reader exits when the child does; keep the engine so the
+            PtyResources::Winter => {
+                // The session ends when the child does; keep the engine so the
                 // final screen survives for viewing.
             }
         }
@@ -4193,6 +4441,23 @@ fn spawn_task_subprocess(
         child,
         _reader: reader,
     })
+}
+
+/// Rebuilds an [`ExitStatus`] from an exit code an engine reported.
+///
+/// Winter's engine reports only the code, so a signal death has no equivalent
+/// on Unix; a normal exit is what both platforms can represent.
+fn exit_status_from_code(code: Option<i32>) -> Option<ExitStatus> {
+    let code = code?;
+    #[cfg(unix)]
+    {
+        Some(ExitStatus::from_raw(code << 8))
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::ExitStatusExt as _;
+        Some(ExitStatus::from_raw(code as u32))
+    }
 }
 
 impl Drop for Terminal {

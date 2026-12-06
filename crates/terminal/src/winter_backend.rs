@@ -6,7 +6,6 @@
 //! here means the rest of the terminal sees no Winter type at all
 //! (DESIGN-winter.md, Appendix E.6).
 
-use alacritty_terminal::term::cell::{Cell as AlacrittyCell, Flags};
 use gpui::Keystroke;
 use unicode_width::UnicodeWidthChar;
 
@@ -18,8 +17,8 @@ use winter::{CursorType, TextAttribute, TextColor, UnderlineStyle};
 
 use crate::terminal_settings::{AlternateScroll, CursorShape as SettingsCursorShape};
 use crate::{
-    Cell, Color, Content, Cursor, CursorShape, GridLinesChange, IndexedCell, Modes, NamedColor,
-    Point, Range, Rgb, SelectionRange, TerminalBounds,
+    Cell, CellStyle, CellUnderline, Color, Content, Cursor, CursorShape, GridLinesChange,
+    Hyperlink, IndexedCell, Modes, NamedColor, Point, Range, Rgb, SelectionRange, TerminalBounds,
 };
 
 /// Winter's engine, viewed as Zed's terminal state.
@@ -537,7 +536,7 @@ fn mouse_button(button: gpui::MouseButton) -> Option<::winter::input::MouseButto
 /// Builds Zed's cells from the runs of one screen, in grid coordinates.
 fn project_cells(screen: &Screen, offset: i32) -> Vec<IndexedCell> {
     let capacity = (screen.width.max(0) * screen.height.max(0)) as usize;
-    let mut cells: Vec<(Point, AlacrittyCell)> = Vec::with_capacity(capacity);
+    let mut cells: Vec<(Point, Cell)> = Vec::with_capacity(capacity);
 
     for (line, row) in screen.rows.iter().enumerate() {
         for run in &row.runs {
@@ -553,10 +552,7 @@ fn project_cells(screen: &Screen, offset: i32) -> Vec<IndexedCell> {
                     continue;
                 }
 
-                let mut cell = compatible_cell(&run.attribute, character);
-                if width == 2 {
-                    cell.flags.insert(Flags::WIDE_CHAR);
-                }
+                let cell = compatible_cell(&run.attribute, character, run.hyperlink.as_deref());
                 cells.push((
                     Point {
                         line: line as i32 - offset,
@@ -566,8 +562,8 @@ fn project_cells(screen: &Screen, offset: i32) -> Vec<IndexedCell> {
                 ));
 
                 if width == 2 {
-                    let mut spacer = compatible_cell(&run.attribute, ' ');
-                    spacer.flags.insert(Flags::WIDE_CHAR_SPACER);
+                    let mut spacer = compatible_cell(&run.attribute, ' ', run.hyperlink.as_deref());
+                    spacer.style_mut().wide_char_spacer = true;
                     cells.push((
                         Point {
                             line: line as i32 - offset,
@@ -583,21 +579,19 @@ fn project_cells(screen: &Screen, offset: i32) -> Vec<IndexedCell> {
 
     cells
         .into_iter()
-        .map(|(point, cell)| IndexedCell {
-            point,
-            cell: Cell::from_alacritty(cell),
-        })
+        .map(|(point, cell)| IndexedCell { point, cell })
         .collect()
 }
 
-/// One cell with `attribute`'s colours and flags.
-fn compatible_cell(attribute: &TextAttribute, character: char) -> AlacrittyCell {
-    let mut cell = AlacrittyCell::default();
-    cell.c = character;
-    cell.fg = color(attribute.get_foreground(), false);
-    cell.bg = color(attribute.get_background(), true);
-    cell.flags = flags(attribute);
-    cell
+/// One cell with `attribute`'s colours and style.
+fn compatible_cell(attribute: &TextAttribute, character: char, hyperlink: Option<&str>) -> Cell {
+    Cell::new(
+        character,
+        color(attribute.get_foreground(), false),
+        color(attribute.get_background(), true),
+        style(attribute),
+        hyperlink.map(|uri| Hyperlink::new(None::<String>, uri.to_string())),
+    )
 }
 
 fn color(text: TextColor, background: bool) -> Color {
@@ -638,35 +632,23 @@ fn color(text: TextColor, background: bool) -> Color {
     }
 }
 
-fn flags(attribute: &TextAttribute) -> Flags {
-    let mut flags = Flags::empty();
-    if attribute.is_bold(true) {
-        flags.insert(Flags::BOLD);
+fn style(attribute: &TextAttribute) -> CellStyle {
+    CellStyle {
+        bold: attribute.is_bold(true),
+        dim: attribute.is_faint(),
+        italic: attribute.is_italic(),
+        strikeout: attribute.is_crossed_out(),
+        inverse: attribute.is_reverse_video(),
+        wide_char_spacer: false,
+        underline: match attribute.get_underline_style() {
+            UnderlineStyle::NoUnderline => CellUnderline::None,
+            UnderlineStyle::SinglyUnderlined => CellUnderline::Single,
+            UnderlineStyle::DoublyUnderlined => CellUnderline::Double,
+            UnderlineStyle::CurlyUnderlined => CellUnderline::Curly,
+            UnderlineStyle::DottedUnderlined => CellUnderline::Dotted,
+            UnderlineStyle::DashedUnderlined => CellUnderline::Dashed,
+        },
     }
-    if attribute.is_faint() {
-        flags.insert(Flags::DIM);
-    }
-    if attribute.is_italic() {
-        flags.insert(Flags::ITALIC);
-    }
-    if attribute.is_invisible() {
-        flags.insert(Flags::HIDDEN);
-    }
-    if attribute.is_crossed_out() {
-        flags.insert(Flags::STRIKEOUT);
-    }
-    if attribute.is_reverse_video() {
-        flags.insert(Flags::INVERSE);
-    }
-    match attribute.get_underline_style() {
-        UnderlineStyle::NoUnderline => {}
-        UnderlineStyle::SinglyUnderlined => flags.insert(Flags::UNDERLINE),
-        UnderlineStyle::DoublyUnderlined => flags.insert(Flags::DOUBLE_UNDERLINE),
-        UnderlineStyle::CurlyUnderlined => flags.insert(Flags::UNDERCURL),
-        UnderlineStyle::DottedUnderlined => flags.insert(Flags::DOTTED_UNDERLINE),
-        UnderlineStyle::DashedUnderlined => flags.insert(Flags::DASHED_UNDERLINE),
-    };
-    flags
 }
 
 fn project_modes(engine: &Engine, screen: &Screen) -> Modes {

@@ -546,7 +546,6 @@ accesskit_unix = "0.22"
 accesskit_windows = "0.34"
 agent-client-protocol = { version = "=5.5.1", features = ["schemars", "unstable", "unstable_protocol_v2"] }
 aho-corasick = "1.1"
-alacritty_terminal = { git = "https://github.com/zed-industries/alacritty", rev = "4c129667ce56611becdc82de6e28218c80e2e88f" }
 any_vec = "0.14"
 anyhow = "1.0.86"
 arc-swap = "1.9.0"
@@ -860,7 +859,6 @@ pet-reporter = { git = "https://github.com/zed-industries/python-environment-too
 pet-virtualenv = { git = "https://github.com/zed-industries/python-environment-tools.git", rev = "5aad7164bfc2a58977b103c8ef8fdd7302ed2e9f" }
 piper = "0.2"
 plist = "1.3"
-polling = "3.8.0"
 postage = { version = "0.5", default-features = false }
 pretty_assertions = { version = "1.3.0", features = ["unstable"] }
 proc-macro2 = "1.0.93"
@@ -995,7 +993,7 @@ urlencoding = "2.1.2"
 usvg = { version = "0.49", default-features = false, features = ["svgz"] }
 uuid = { version = "1.1", features = ["serde"] }
 vte = { version = "0.15.0", features = ["ansi"] }
-winter = { git = "https://github.com/sdgoij/winter", rev = "f747d53327aea9bd80305a6b691b5625e935c047", default-features = false }
+winter = { git = "https://github.com/sdgoij/winter", rev = "5d40ba0fe58ed990af1553da7357cd4483f6c9a5", default-features = false }
 walkdir = "2.5"
 wasm-encoder = "0.254"
 # Forked because upstream is unmaintained and its worker bootstrap still calls

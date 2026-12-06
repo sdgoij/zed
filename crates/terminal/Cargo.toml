@@ -21,7 +21,6 @@ doctest = false
 
 [dependencies]
 async-channel.workspace = true
-alacritty_terminal.workspace = true
 anyhow.workspace = true
 collections.workspace = true
 futures.workspace = true
@@ -45,9 +44,8 @@ util.workspace = true
 urlencoding.workspace = true
 unicode-width.workspace = true
 vte.workspace = true
-winter = { workspace = true }
+winter = { workspace = true, features = ["pty"] }
 parking_lot.workspace = true
-polling.workspace = true
 percent-encoding.workspace = true
 
 [target.'cfg(windows)'.dependencies]

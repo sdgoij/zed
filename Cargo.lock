@@ -204,7 +204,7 @@ dependencies = [
 [[package]]
 name = "adapter"
 version = "0.1.1"
-source = "git+https://github.com/sdgoij/winter?rev=f747d53327aea9bd80305a6b691b5625e935c047#f747d53327aea9bd80305a6b691b5625e935c047"
+source = "git+https://github.com/sdgoij/winter?rev=5d40ba0fe58ed990af1553da7357cd4483f6c9a5#5d40ba0fe58ed990af1553da7357cd4483f6c9a5"
 dependencies = [
  "bitflags 2.13.1",
  "buffer",
@@ -628,30 +628,6 @@ dependencies = [
  "telemetry",
  "ui",
  "zed_actions",
-]
-
-[[package]]
-name = "alacritty_terminal"
-version = "0.26.1-dev"
-source = "git+https://github.com/zed-industries/alacritty?rev=4c129667ce56611becdc82de6e28218c80e2e88f#4c129667ce56611becdc82de6e28218c80e2e88f"
-dependencies = [
- "base64 0.22.1",
- "bitflags 2.13.1",
- "home",
- "libc",
- "log",
- "miow",
- "parking_lot",
- "piper",
- "polling",
- "regex-automata",
- "rustix",
- "rustix-openpty",
- "serde",
- "signal-hook",
- "unicode-width 0.2.2",
- "vte",
- "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -1386,7 +1362,7 @@ dependencies = [
 [[package]]
 name = "audio"
 version = "0.1.1"
-source = "git+https://github.com/sdgoij/winter?rev=f747d53327aea9bd80305a6b691b5625e935c047#f747d53327aea9bd80305a6b691b5625e935c047"
+source = "git+https://github.com/sdgoij/winter?rev=5d40ba0fe58ed990af1553da7357cd4483f6c9a5#5d40ba0fe58ed990af1553da7357cd4483f6c9a5"
 
 [[package]]
 name = "auditable-serde"
@@ -2525,7 +2501,7 @@ dependencies = [
 [[package]]
 name = "buffer"
 version = "0.1.1"
-source = "git+https://github.com/sdgoij/winter?rev=f747d53327aea9bd80305a6b691b5625e935c047#f747d53327aea9bd80305a6b691b5625e935c047"
+source = "git+https://github.com/sdgoij/winter?rev=5d40ba0fe58ed990af1553da7357cd4483f6c9a5#5d40ba0fe58ed990af1553da7357cd4483f6c9a5"
 dependencies = [
  "bitflags 2.13.1",
  "types",
@@ -8303,7 +8279,7 @@ dependencies = [
 [[package]]
 name = "host"
 version = "0.1.1"
-source = "git+https://github.com/sdgoij/winter?rev=f747d53327aea9bd80305a6b691b5625e935c047#f747d53327aea9bd80305a6b691b5625e935c047"
+source = "git+https://github.com/sdgoij/winter?rev=5d40ba0fe58ed990af1553da7357cd4483f6c9a5#5d40ba0fe58ed990af1553da7357cd4483f6c9a5"
 dependencies = [
  "adapter",
  "bitflags 2.13.1",
@@ -11304,15 +11280,6 @@ dependencies = [
  "libc",
  "log",
  "wasi",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "miow"
-version = "0.6.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "536bfad37a309d62069485248eeaba1e8d9853aaf951caaeaed0585a95346f08"
-dependencies = [
  "windows-sys 0.61.2",
 ]
 
@@ -15962,17 +15929,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rustix-openpty"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1de16c7c59892b870a6336f185dc10943517f1327447096bbb7bb32cd85e2393"
-dependencies = [
- "errno 0.3.14",
- "libc",
- "rustix",
-]
-
-[[package]]
 name = "rustls"
 version = "0.23.46"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -16708,6 +16664,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "server"
+version = "0.1.1"
+source = "git+https://github.com/sdgoij/winter?rev=5d40ba0fe58ed990af1553da7357cd4483f6c9a5#5d40ba0fe58ed990af1553da7357cd4483f6c9a5"
+dependencies = [
+ "adapter",
+ "buffer",
+ "host",
+ "libc",
+ "types",
+ "utils",
+ "vt",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "session"
 version = "0.1.0"
 dependencies = [
@@ -17037,16 +17008,6 @@ dependencies = [
  "util",
  "workspace",
  "zed_actions",
-]
-
-[[package]]
-name = "signal-hook"
-version = "0.4.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b2a0c28ca5908dbdbcd52e6fdaa00358ab88637f8ab33e1f188dd510eb44b53d"
-dependencies = [
- "libc",
- "signal-hook-registry",
 ]
 
 [[package]]
@@ -18395,7 +18356,7 @@ dependencies = [
 [[package]]
 name = "term"
 version = "0.1.1"
-source = "git+https://github.com/sdgoij/winter?rev=f747d53327aea9bd80305a6b691b5625e935c047#f747d53327aea9bd80305a6b691b5625e935c047"
+source = "git+https://github.com/sdgoij/winter?rev=5d40ba0fe58ed990af1553da7357cd4483f6c9a5#5d40ba0fe58ed990af1553da7357cd4483f6c9a5"
 dependencies = [
  "adapter",
  "types",
@@ -18416,7 +18377,6 @@ dependencies = [
 name = "terminal"
 version = "0.1.0"
 dependencies = [
- "alacritty_terminal",
  "anyhow",
  "async-channel 2.5.0",
  "collections",
@@ -18428,7 +18388,6 @@ dependencies = [
  "log",
  "parking_lot",
  "percent-encoding",
- "polling",
  "rand 0.9.4",
  "regex",
  "release_channel",
@@ -19619,7 +19578,7 @@ checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 [[package]]
 name = "types"
 version = "0.1.1"
-source = "git+https://github.com/sdgoij/winter?rev=f747d53327aea9bd80305a6b691b5625e935c047#f747d53327aea9bd80305a6b691b5625e935c047"
+source = "git+https://github.com/sdgoij/winter?rev=5d40ba0fe58ed990af1553da7357cd4483f6c9a5#5d40ba0fe58ed990af1553da7357cd4483f6c9a5"
 dependencies = [
  "bitflags 2.13.1",
  "utils",
@@ -19951,7 +19910,7 @@ dependencies = [
 [[package]]
 name = "utils"
 version = "0.1.1"
-source = "git+https://github.com/sdgoij/winter?rev=f747d53327aea9bd80305a6b691b5625e935c047#f747d53327aea9bd80305a6b691b5625e935c047"
+source = "git+https://github.com/sdgoij/winter?rev=5d40ba0fe58ed990af1553da7357cd4483f6c9a5#5d40ba0fe58ed990af1553da7357cd4483f6c9a5"
 dependencies = [
  "bitflags 2.13.1",
  "thiserror 2.0.21",
@@ -20151,7 +20110,7 @@ dependencies = [
 [[package]]
 name = "vt"
 version = "0.1.1"
-source = "git+https://github.com/sdgoij/winter?rev=f747d53327aea9bd80305a6b691b5625e935c047#f747d53327aea9bd80305a6b691b5625e935c047"
+source = "git+https://github.com/sdgoij/winter?rev=5d40ba0fe58ed990af1553da7357cd4483f6c9a5#5d40ba0fe58ed990af1553da7357cd4483f6c9a5"
 dependencies = [
  "types",
  "utils",
@@ -20168,7 +20127,6 @@ dependencies = [
  "cursor-icon",
  "log",
  "memchr",
- "serde",
 ]
 
 [[package]]
@@ -22034,11 +21992,12 @@ dependencies = [
 [[package]]
 name = "winter"
 version = "0.1.1"
-source = "git+https://github.com/sdgoij/winter?rev=f747d53327aea9bd80305a6b691b5625e935c047#f747d53327aea9bd80305a6b691b5625e935c047"
+source = "git+https://github.com/sdgoij/winter?rev=5d40ba0fe58ed990af1553da7357cd4483f6c9a5#5d40ba0fe58ed990af1553da7357cd4483f6c9a5"
 dependencies = [
  "audio 0.1.1",
  "buffer",
  "host",
+ "server",
  "term",
  "types",
  "utils",
@@ -22049,7 +22008,7 @@ dependencies = [
 [[package]]
 name = "winter-icon"
 version = "0.1.1"
-source = "git+https://github.com/sdgoij/winter?rev=f747d53327aea9bd80305a6b691b5625e935c047#f747d53327aea9bd80305a6b691b5625e935c047"
+source = "git+https://github.com/sdgoij/winter?rev=5d40ba0fe58ed990af1553da7357cd4483f6c9a5#5d40ba0fe58ed990af1553da7357cd4483f6c9a5"
 
 [[package]]
 name = "winx"
