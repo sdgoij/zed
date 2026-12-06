@@ -46,6 +46,7 @@ urlencoding.workspace = true
 vte.workspace = true
 winter.workspace = true
 parking_lot.workspace = true
+polling.workspace = true
 percent-encoding.workspace = true
 
 [target.'cfg(windows)'.dependencies]

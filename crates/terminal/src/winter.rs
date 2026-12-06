@@ -2,24 +2,37 @@
 //!
 //! Zed keeps its process layer — `open_pty`, the shell and environment
 //! construction, `PtyProcessInfo`, WSL and SSH — and Winter owns the emulation.
-//! The seam is [`ZedConnection`]: the reader forwards the pty's raw bytes, the
-//! terminal drains them, and input goes back as commands (DESIGN-winter.md,
-//! Appendix E).
+//! The seam is [`ZedConnection`]: the reader below forwards the pty's raw bytes,
+//! the terminal drains them, and input goes back as commands
+//! (DESIGN-winter.md, Appendix E).
 //!
-//! The reader that fills these channels is the next step; until it lands the
-//! connection is exercised by its own tests.
+//! The reader is the alacritty event loop with the parser removed: it polls the
+//! pty, drains it on every readable event, writes queued input, and reports the
+//! child's exit. Nothing in it knows about a terminal.
 #![allow(
     dead_code,
     reason = "the terminal adopts this backend in a follow-up commit"
 )]
 
-use std::io;
+use std::collections::VecDeque;
+use std::io::{self, Read, Write};
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+use std::thread::JoinHandle;
 
-use async_channel::{Receiver, Sender};
+use alacritty_terminal::event::{OnResize, WindowSize};
+use alacritty_terminal::tty::{self, ChildEvent, EventedPty, EventedReadWrite};
+use async_channel::{Receiver, Sender, TryRecvError};
+use futures::channel::mpsc::UnboundedSender;
+use polling::{Event as PollEvent, Events, PollMode, Poller};
 
 use ::winter::term_connection::Connection;
+
+use crate::{PtyEvent, TerminalBackendEvent};
+
+/// The most the reader takes from the pty in one call.
+const READ_BUFFER_SIZE: usize = 64 * 1024;
 
 /// The pty's cell size in pixels, shared with the reader.
 ///
@@ -78,6 +91,7 @@ pub(crate) enum PtyCommand {
 #[derive(Clone)]
 pub(crate) struct CommandSender {
     tx: Sender<PtyCommand>,
+    poller: Arc<Poller>,
 }
 
 impl CommandSender {
@@ -86,7 +100,10 @@ impl CommandSender {
         // failure as a dropped one: the pty can no longer take input.
         self.tx
             .try_send(command)
-            .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))
+            .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?;
+        // The reader spends its life blocked in `Poller::wait`, so nothing would
+        // look at the command channel without a wake.
+        self.poller.notify()
     }
 }
 
@@ -99,6 +116,39 @@ pub(crate) struct ZedConnection {
 }
 
 impl ZedConnection {
+    /// Starts the reader and returns the connection, the channel that injects
+    /// output, and the reader's handle.
+    pub(crate) fn spawn(
+        pty: tty::Pty,
+        metrics: Arc<CellMetrics>,
+        events: UnboundedSender<PtyEvent>,
+        drain_on_exit: bool,
+    ) -> io::Result<(Self, Sender<Vec<u8>>, JoinHandle<()>)> {
+        let (output_tx, output) = async_channel::unbounded();
+        let (command_tx, commands) = async_channel::unbounded();
+        let poller = Arc::new(Poller::new()?);
+        let exit = Arc::new(ExitState::default());
+        let reader = spawn_reader(
+            pty,
+            poller.clone(),
+            output_tx.clone(),
+            commands,
+            exit.clone(),
+            events,
+            drain_on_exit,
+        )?;
+        let connection = Self {
+            output,
+            commands: CommandSender {
+                tx: command_tx,
+                poller,
+            },
+            exit,
+            metrics,
+        };
+        Ok((connection, output_tx, reader))
+    }
+
     pub(crate) fn new(
         output: Receiver<Vec<u8>>,
         commands: CommandSender,
@@ -154,6 +204,193 @@ impl Connection for ZedConnection {
     }
 }
 
+fn spawn_reader(
+    mut pty: tty::Pty,
+    poll: Arc<Poller>,
+    output: Sender<Vec<u8>>,
+    commands: Receiver<PtyCommand>,
+    exit: Arc<ExitState>,
+    events: UnboundedSender<PtyEvent>,
+    drain_on_exit: bool,
+) -> io::Result<JoinHandle<()>> {
+    // SAFETY: the pty is moved into the reader thread, which lives no longer
+    // than the poller and deregisters before it returns.
+    unsafe {
+        pty.register(&poll, PollEvent::readable(0), PollMode::Level)?;
+    }
+
+    std::thread::Builder::new()
+        .name("zed terminal reader".into())
+        .spawn(move || {
+            run_reader(
+                &mut pty,
+                &poll,
+                &output,
+                &commands,
+                &exit,
+                &events,
+                drain_on_exit,
+            );
+            if let Err(error) = pty.deregister(&poll) {
+                log::debug!("terminal reader could not deregister: {error}");
+            }
+        })
+}
+
+/// The reader body.
+///
+/// Commands are taken before the pty is read, so typing is not starved by a
+/// program that produces output faster than the terminal drains it.
+fn run_reader(
+    pty: &mut tty::Pty,
+    poll: &Arc<Poller>,
+    output: &Sender<Vec<u8>>,
+    commands: &Receiver<PtyCommand>,
+    exit: &ExitState,
+    events: &UnboundedSender<PtyEvent>,
+    drain_on_exit: bool,
+) {
+    let mut buffers = Events::with_capacity(NonZeroUsize::new(64).unwrap_or(NonZeroUsize::MIN));
+    let mut bytes = vec![0u8; READ_BUFFER_SIZE];
+    let mut queue = VecDeque::new();
+    let mut wants_write = false;
+
+    loop {
+        buffers.clear();
+        match poll.wait(&mut buffers, None) {
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => {
+                log::debug!("terminal reader could not poll: {error}");
+                return;
+            }
+        }
+
+        loop {
+            match commands.try_recv() {
+                Ok(PtyCommand::Input(input)) => queue.push_back(input),
+                Ok(PtyCommand::Resize {
+                    columns,
+                    rows,
+                    cell_width,
+                    cell_height,
+                }) => pty.on_resize(WindowSize {
+                    num_lines: rows,
+                    num_cols: columns,
+                    cell_width,
+                    cell_height,
+                }),
+                Ok(PtyCommand::Shutdown) => return,
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Closed) => return,
+            }
+        }
+
+        // The child is asked before the pty is read: a final read may still be
+        // possible when it exits, which is `drain_on_exit`.
+        if let Some(ChildEvent::Exited(status)) = pty.next_child_event() {
+            if drain_on_exit {
+                read_until_eof(pty, &mut bytes, output);
+            }
+            exit.mark_ended();
+            let event = match status {
+                Some(status) => TerminalBackendEvent::ChildExit(status),
+                None => TerminalBackendEvent::Exit,
+            };
+            send(events, event);
+            return;
+        }
+
+        read_available(pty, &mut bytes, output);
+        send(events, TerminalBackendEvent::Wakeup);
+
+        if !queue.is_empty() {
+            match write_queue(pty, &mut queue) {
+                Ok(wants) => {
+                    if wants != wants_write {
+                        wants_write = wants;
+                        let interest = if wants_write {
+                            PollEvent::all(0)
+                        } else {
+                            PollEvent::readable(0)
+                        };
+                        if let Err(error) = pty.reregister(poll, interest, PollMode::Level) {
+                            log::debug!("terminal reader could not reregister: {error}");
+                            return;
+                        }
+                    }
+                }
+                Err(error) => {
+                    log::debug!("terminal write failed: {error}");
+                    return;
+                }
+            }
+        }
+    }
+}
+
+/// Reads what the pty has, stopping at the first `WouldBlock`.
+fn read_available(pty: &mut tty::Pty, bytes: &mut [u8], output: &Sender<Vec<u8>>) {
+    loop {
+        match pty.reader().read(bytes) {
+            Ok(0) => break,
+            Ok(count) => deliver(output, &bytes[..count]),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            #[cfg(target_os = "linux")]
+            Err(error) if error.raw_os_error() == Some(libc::EIO) => break,
+            Err(error) => {
+                log::debug!("terminal read failed: {error}");
+                break;
+            }
+        }
+    }
+}
+
+/// Reads to the end of the stream after the child exits.
+fn read_until_eof(pty: &mut tty::Pty, bytes: &mut [u8], output: &Sender<Vec<u8>>) {
+    loop {
+        match pty.reader().read(bytes) {
+            Ok(0) => break,
+            Ok(count) => deliver(output, &bytes[..count]),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+}
+
+/// Writes the queued input, returning whether any is still pending.
+fn write_queue(pty: &mut tty::Pty, queue: &mut VecDeque<Vec<u8>>) -> io::Result<bool> {
+    while let Some(front) = queue.front_mut() {
+        let written = match pty.writer().write(front) {
+            Ok(0) => return Ok(true),
+            Ok(count) => count,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(true),
+            Err(error) => return Err(error),
+        };
+        front.drain(..written);
+        if front.is_empty() {
+            queue.pop_front();
+        }
+    }
+    Ok(false)
+}
+
+/// Hands one read to the terminal, which may take it later than this frame.
+fn deliver(output: &Sender<Vec<u8>>, bytes: &[u8]) {
+    if let Err(error) = output.try_send(bytes.to_vec()) {
+        log::debug!("terminal output dropped: {error}");
+    }
+}
+
+/// Tells the terminal something happened.
+fn send(events: &UnboundedSender<PtyEvent>, event: TerminalBackendEvent) {
+    if let Err(error) = events.unbounded_send(PtyEvent::Event(event, 0)) {
+        log::debug!("terminal event dropped: {error}");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -169,9 +406,13 @@ mod tests {
         let (command_tx, commands) = async_channel::unbounded();
         let exit = Arc::new(ExitState::default());
         let metrics = Arc::new(CellMetrics::default());
+        let poller = Arc::new(Poller::new().expect("a poller"));
         let connection = ZedConnection::new(
             output,
-            CommandSender { tx: command_tx },
+            CommandSender {
+                tx: command_tx,
+                poller,
+            },
             exit.clone(),
             metrics.clone(),
         );

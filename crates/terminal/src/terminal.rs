@@ -753,7 +753,7 @@ impl fmt::Debug for TerminalBackendEvent {
     }
 }
 
-enum PtyEvent {
+pub(crate) enum PtyEvent {
     Event(TerminalBackendEvent, u64),
 }
 
