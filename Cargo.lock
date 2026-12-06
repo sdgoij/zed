@@ -204,7 +204,7 @@ dependencies = [
 [[package]]
 name = "adapter"
 version = "0.1.1"
-source = "git+https://github.com/sdgoij/winter?rev=5d40ba0fe58ed990af1553da7357cd4483f6c9a5#5d40ba0fe58ed990af1553da7357cd4483f6c9a5"
+source = "git+https://github.com/sdgoij/winter?rev=1ec083811888f25d8002ae6b52fbda2d7b7038dd#1ec083811888f25d8002ae6b52fbda2d7b7038dd"
 dependencies = [
  "bitflags 2.13.1",
  "buffer",
@@ -1362,7 +1362,7 @@ dependencies = [
 [[package]]
 name = "audio"
 version = "0.1.1"
-source = "git+https://github.com/sdgoij/winter?rev=5d40ba0fe58ed990af1553da7357cd4483f6c9a5#5d40ba0fe58ed990af1553da7357cd4483f6c9a5"
+source = "git+https://github.com/sdgoij/winter?rev=1ec083811888f25d8002ae6b52fbda2d7b7038dd#1ec083811888f25d8002ae6b52fbda2d7b7038dd"
 
 [[package]]
 name = "auditable-serde"
@@ -2501,7 +2501,7 @@ dependencies = [
 [[package]]
 name = "buffer"
 version = "0.1.1"
-source = "git+https://github.com/sdgoij/winter?rev=5d40ba0fe58ed990af1553da7357cd4483f6c9a5#5d40ba0fe58ed990af1553da7357cd4483f6c9a5"
+source = "git+https://github.com/sdgoij/winter?rev=1ec083811888f25d8002ae6b52fbda2d7b7038dd#1ec083811888f25d8002ae6b52fbda2d7b7038dd"
 dependencies = [
  "bitflags 2.13.1",
  "types",
@@ -8279,7 +8279,7 @@ dependencies = [
 [[package]]
 name = "host"
 version = "0.1.1"
-source = "git+https://github.com/sdgoij/winter?rev=5d40ba0fe58ed990af1553da7357cd4483f6c9a5#5d40ba0fe58ed990af1553da7357cd4483f6c9a5"
+source = "git+https://github.com/sdgoij/winter?rev=1ec083811888f25d8002ae6b52fbda2d7b7038dd#1ec083811888f25d8002ae6b52fbda2d7b7038dd"
 dependencies = [
  "adapter",
  "bitflags 2.13.1",
@@ -16666,7 +16666,7 @@ dependencies = [
 [[package]]
 name = "server"
 version = "0.1.1"
-source = "git+https://github.com/sdgoij/winter?rev=5d40ba0fe58ed990af1553da7357cd4483f6c9a5#5d40ba0fe58ed990af1553da7357cd4483f6c9a5"
+source = "git+https://github.com/sdgoij/winter?rev=1ec083811888f25d8002ae6b52fbda2d7b7038dd#1ec083811888f25d8002ae6b52fbda2d7b7038dd"
 dependencies = [
  "adapter",
  "buffer",
@@ -18356,7 +18356,7 @@ dependencies = [
 [[package]]
 name = "term"
 version = "0.1.1"
-source = "git+https://github.com/sdgoij/winter?rev=5d40ba0fe58ed990af1553da7357cd4483f6c9a5#5d40ba0fe58ed990af1553da7357cd4483f6c9a5"
+source = "git+https://github.com/sdgoij/winter?rev=1ec083811888f25d8002ae6b52fbda2d7b7038dd#1ec083811888f25d8002ae6b52fbda2d7b7038dd"
 dependencies = [
  "adapter",
  "types",
@@ -19578,7 +19578,7 @@ checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 [[package]]
 name = "types"
 version = "0.1.1"
-source = "git+https://github.com/sdgoij/winter?rev=5d40ba0fe58ed990af1553da7357cd4483f6c9a5#5d40ba0fe58ed990af1553da7357cd4483f6c9a5"
+source = "git+https://github.com/sdgoij/winter?rev=1ec083811888f25d8002ae6b52fbda2d7b7038dd#1ec083811888f25d8002ae6b52fbda2d7b7038dd"
 dependencies = [
  "bitflags 2.13.1",
  "utils",
@@ -19910,7 +19910,7 @@ dependencies = [
 [[package]]
 name = "utils"
 version = "0.1.1"
-source = "git+https://github.com/sdgoij/winter?rev=5d40ba0fe58ed990af1553da7357cd4483f6c9a5#5d40ba0fe58ed990af1553da7357cd4483f6c9a5"
+source = "git+https://github.com/sdgoij/winter?rev=1ec083811888f25d8002ae6b52fbda2d7b7038dd#1ec083811888f25d8002ae6b52fbda2d7b7038dd"
 dependencies = [
  "bitflags 2.13.1",
  "thiserror 2.0.21",
@@ -20110,7 +20110,7 @@ dependencies = [
 [[package]]
 name = "vt"
 version = "0.1.1"
-source = "git+https://github.com/sdgoij/winter?rev=5d40ba0fe58ed990af1553da7357cd4483f6c9a5#5d40ba0fe58ed990af1553da7357cd4483f6c9a5"
+source = "git+https://github.com/sdgoij/winter?rev=1ec083811888f25d8002ae6b52fbda2d7b7038dd#1ec083811888f25d8002ae6b52fbda2d7b7038dd"
 dependencies = [
  "types",
  "utils",
@@ -21992,7 +21992,7 @@ dependencies = [
 [[package]]
 name = "winter"
 version = "0.1.1"
-source = "git+https://github.com/sdgoij/winter?rev=5d40ba0fe58ed990af1553da7357cd4483f6c9a5#5d40ba0fe58ed990af1553da7357cd4483f6c9a5"
+source = "git+https://github.com/sdgoij/winter?rev=1ec083811888f25d8002ae6b52fbda2d7b7038dd#1ec083811888f25d8002ae6b52fbda2d7b7038dd"
 dependencies = [
  "audio 0.1.1",
  "buffer",
@@ -22008,7 +22008,7 @@ dependencies = [
 [[package]]
 name = "winter-icon"
 version = "0.1.1"
-source = "git+https://github.com/sdgoij/winter?rev=5d40ba0fe58ed990af1553da7357cd4483f6c9a5#5d40ba0fe58ed990af1553da7357cd4483f6c9a5"
+source = "git+https://github.com/sdgoij/winter?rev=1ec083811888f25d8002ae6b52fbda2d7b7038dd#1ec083811888f25d8002ae6b52fbda2d7b7038dd"
 
 [[package]]
 name = "winx"

@@ -83,31 +83,6 @@ impl HeadlessTerminal {
 /// with `─` added, which is what Zed's terminal config uses.
 pub(crate) const ZED_SEMANTIC_ESCAPE_CHARS: &str = ",│`|:\"' ()[]{}<>\t─";
 
-/// The calling thread's signal mask, captured so the client can inherit it.
-#[cfg(not(windows))]
-pub(crate) type ChildSignalMask = libc::sigset_t;
-
-/// Captures the calling thread's current signal mask.
-///
-/// The client is forked from this thread, so it inherits whatever mask the
-/// executor runs under. Capturing the mask lets the spawn apply the
-/// foreground thread's mask around the fork instead of handing the shell the
-/// executor's blocked signals.
-#[cfg(not(windows))]
-fn current_child_signal_mask() -> std::io::Result<ChildSignalMask> {
-    let mut mask = unsafe { std::mem::zeroed::<ChildSignalMask>() };
-    // `pthread_sigmask` only writes the kernel-relevant part of `sigset_t`; zero
-    // the padding first so the mask is deterministic.
-    if unsafe { libc::sigemptyset(&mut mask) } != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    let result = unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, std::ptr::null(), &mut mask) };
-    if result != 0 {
-        return Err(std::io::Error::from_raw_os_error(result));
-    }
-    Ok(mask)
-}
-
 #[derive(Clone, Copy, Debug)]
 enum Scroll {
     Delta(i32),
@@ -1394,11 +1369,14 @@ impl TerminalBuilder {
         // allocation / acquiring a controlling terminal fails with `ENOTTY`.
         // When set, run the command as a plain subprocess instead.
         let no_pty = HeadlessTerminal::is_enabled(cx);
+        // The builder runs on a background thread whose signal mask may block
+        // terminal signals; capture the foreground thread's mask so the client
+        // starts with the user's, not the executor's.
         #[cfg(not(windows))]
-        let child_signal_mask = match current_child_signal_mask()
+        let child_signal_mask = match ::winter::session::SignalMask::current()
             .context("failed to capture terminal child signal mask")
         {
-            Ok(signal_mask) => Some(signal_mask),
+            Ok(signal_mask) => signal_mask,
             Err(error) => return Task::ready(Err(error)),
         };
         let fut = async move {
@@ -1558,6 +1536,10 @@ impl TerminalBuilder {
                 if !env.is_empty() {
                     command = command.envs(env.clone());
                 }
+                #[cfg(not(windows))]
+                {
+                    command = command.signal_mask(child_signal_mask);
+                }
 
                 let wake = move || {
                     if let Err(error) =
@@ -1567,36 +1549,11 @@ impl TerminalBuilder {
                     }
                 };
 
-                // The client is created on a background thread; give it the
-                // foreground thread's signal mask so it does not inherit the
-                // executor's masked signals and lose Ctrl-C.
-                #[cfg(not(windows))]
-                let previous_mask = child_signal_mask.map(|mask| {
-                    let mut previous = unsafe { std::mem::zeroed() };
-                    let result =
-                        unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, &mask, &mut previous) };
-                    if result != 0 {
-                        log::warn!(
-                            "failed to apply the terminal signal mask: {}",
-                            std::io::Error::from_raw_os_error(result)
-                        );
-                    }
-                    previous
-                });
-
                 let session = ::winter::session::Session::spawn_with(
                     &command,
                     ::winter::session::PtySize::default(),
                     wake,
                 );
-
-                #[cfg(not(windows))]
-                if let Some(previous) = previous_mask {
-                    // SAFETY: `previous` is the mask `pthread_sigmask` wrote.
-                    unsafe {
-                        libc::pthread_sigmask(libc::SIG_SETMASK, &previous, std::ptr::null_mut())
-                    };
-                }
 
                 let session = match session {
                     Ok(session) => session,

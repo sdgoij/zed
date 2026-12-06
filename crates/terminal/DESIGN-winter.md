@@ -258,9 +258,10 @@ Zed then learns about the exit on the next pump, without polling.
 
 #### Signal mask
 
-Winter's `PtyCommand` has no signal-mask option. Zed captures the calling thread's mask and
-applies it around `Session::spawn_with` with `pthread_sigmask` so the client does not inherit the
-background executor's blocked signals and lose Ctrl-C. This is a candidate Winter option.
+A pty forks from the calling thread, so a client spawned on a worker thread would inherit that
+thread's blocked signals and lose Ctrl-C. `PtyCommand::signal_mask` carries the mask to use: Zed
+captures the foreground thread's mask with `SignalMask::current()` and hands it to the command;
+`Pty::spawn` installs it around the fork and restores the thread afterwards.
 
 ### Projection to `terminal_view`
 
@@ -1414,8 +1415,8 @@ Current coverage in `crates/terminal`:
 - **Exit reporting.** Resolved: the engine emits `TerminalEvent::Exited`, and `Session` wakes the
   host when the ConPTY client exits without producing output (a duplicated process handle watched
   on its own thread).
-- **Signal mask.** Winter's `PtyCommand` has no signal-mask option; Zed applies the foreground
-  thread's mask around `Session::spawn_with`. Consider moving this into `PtyCommand`.
+- **Signal mask.** Resolved: `PtyCommand::signal_mask` carries it and `Pty::spawn` installs it
+  around the fork. Zed only calls `SignalMask::current()` on the foreground thread.
 - **Cells, modes, the selection and vi come from Winter.** `sync` builds `last_content` from
   `WinterBackend` — cells, cursor, modes, the scroll facts and the painted selection. Vi mode,
   its cursor, motions and the visual selection all run on the engine (`Engine::toggle_vi_mode`,
