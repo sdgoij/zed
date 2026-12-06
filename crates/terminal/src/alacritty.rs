@@ -250,6 +250,10 @@ pub(super) fn spawn_event_loop(
     })
 }
 
+#[cfg_attr(
+    feature = "winter-backend",
+    allow(dead_code, reason = "the engine resizes itself under the feature")
+)]
 pub(super) fn resize(term: &mut AlacrittyTerm, bounds: TerminalBounds) {
     term.resize(bounds);
 }
@@ -1148,6 +1152,13 @@ pub(super) fn update_selection_to_vi_cursor(term: &mut Term<ZedListener>) -> Opt
     Some(terminal_point_from_alacritty(point))
 }
 
+#[cfg_attr(
+    feature = "winter-backend",
+    allow(
+        dead_code,
+        reason = "the engine resolves links; this stays for the differential tests"
+    )
+)]
 pub(super) fn find_from_terminal_point(
     term: &AlacrittyTerm,
     point: Point,

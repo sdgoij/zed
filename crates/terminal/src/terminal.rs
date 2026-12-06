@@ -65,15 +65,19 @@ use gpui::{
 #[cfg(not(windows))]
 use crate::alacritty::current_child_signal_mask;
 #[cfg(not(feature = "winter-backend"))]
+use crate::alacritty::find_from_terminal_point;
+#[cfg(not(feature = "winter-backend"))]
+use crate::alacritty::resize;
+#[cfg(not(feature = "winter-backend"))]
 use crate::alacritty::spawn_event_loop;
 use crate::alacritty::{
     AlacrittyCell, AlacrittyGridIterator, AlacrittyHyperlink, AlacrittySearch, AlacrittyTerm,
     AlacrittyTermConfig, AlacrittyTermLock, HyperlinkMatch, OutputParser, PtySender, RegexSearches,
     append_text_to_term, apply_config, clear_saved_screen, content_text, cursor_blinking,
-    cursor_line, display_only_term_config, find_from_terminal_point, full_content_range,
-    history_size, last_non_empty_lines, make_content, new_term, open_pty, palette_color,
-    pty_options, pty_term_config, renderable_cells, resize, screen_lines, search_matches,
-    set_default_cursor_style, shrink_to_used, total_lines, used_lines,
+    cursor_line, display_only_term_config, full_content_range, history_size, last_non_empty_lines,
+    make_content, new_term, open_pty, palette_color, pty_options, pty_term_config,
+    renderable_cells, screen_lines, search_matches, set_default_cursor_style, shrink_to_used,
+    total_lines, used_lines,
 };
 #[cfg(not(feature = "winter-backend"))]
 use crate::alacritty::{display_offset, scroll_display, scroll_to_point};
@@ -1776,10 +1780,13 @@ impl WinterShadow {
     }
 
     fn feed(&mut self, bytes: &[u8]) {
-        if let Some(queue) = &self.queue {
-            queue.feed(bytes);
+        match &self.queue {
+            Some(queue) => {
+                queue.feed(bytes);
+                self.pump();
+            }
+            None => self.backend.borrow_mut().write_output(bytes),
         }
-        self.pump();
     }
 
     fn write_bytes(&mut self, bytes: &[u8]) {
@@ -1862,8 +1869,44 @@ impl WinterShadow {
         self.backend.borrow_mut().max_scroll()
     }
 
+    fn screen_lines(&self) -> usize {
+        self.backend.borrow().screen_lines()
+    }
+
+    fn total_lines(&self) -> usize {
+        self.backend.borrow_mut().total_lines()
+    }
+
+    fn content_text(&self) -> String {
+        let mut backend = self.backend.borrow_mut();
+        backend.pump();
+        backend.content_text()
+    }
+
+    fn last_non_empty_lines(&self, count: usize) -> Vec<String> {
+        let mut backend = self.backend.borrow_mut();
+        backend.pump();
+        backend.last_non_empty_lines(count)
+    }
+
+    fn cursor_document_row(&self) -> i32 {
+        self.backend.borrow_mut().cursor_document_row()
+    }
+
+    fn cursor_blinking(&self) -> bool {
+        self.backend.borrow_mut().cursor_blinking()
+    }
+
+    fn set_default_cursor_style(&mut self, shape: SettingsCursorShape) {
+        self.backend.borrow_mut().set_default_cursor_style(shape);
+    }
+
     fn clear_saved_screen(&mut self) {
         self.backend.borrow_mut().clear_saved_screen();
+    }
+
+    fn shrink_to_used(&mut self) {
+        self.backend.borrow_mut().shrink_to_used();
     }
 
     fn set_selection(&mut self, selection: Option<::winter::Selection>) {
@@ -2211,6 +2254,7 @@ impl Terminal {
                     shadow.resize(new_bounds);
                 }
 
+                #[cfg(not(feature = "winter-backend"))]
                 resize(term, new_bounds);
                 if columns_changed {
                     self.reset_cwd_history();
@@ -2224,6 +2268,7 @@ impl Terminal {
             }
             InternalEvent::Clear => {
                 trace!("Clearing");
+                #[cfg(not(feature = "winter-backend"))]
                 clear_saved_screen(term);
                 #[cfg(feature = "winter-backend")]
                 if let Some(shadow) = &mut self.winter_shadow {
@@ -2384,12 +2429,17 @@ impl Terminal {
                     self.current_display_offset(term),
                 );
 
-                match find_from_terminal_point(
+                #[cfg(feature = "winter-backend")]
+                let hyperlink = self.winter_hyperlink(point);
+                #[cfg(not(feature = "winter-backend"))]
+                let hyperlink = find_from_terminal_point(
                     term,
                     point,
                     &mut self.hyperlink_regex_searches,
                     self.path_style,
-                ) {
+                );
+
+                match hyperlink {
                     Some(hyperlink) => {
                         let history_size = history_size(term);
                         self.process_hyperlink(hyperlink, *open, history_size, cx);
@@ -2459,16 +2509,19 @@ impl Terminal {
 
     fn find_hyperlink_at_point(&mut self, point: Point) -> Option<HyperlinkMatch> {
         #[cfg(feature = "winter-backend")]
-        if let Some(hyperlink) = self.winter_hyperlink(point) {
-            return Some(hyperlink);
+        {
+            self.winter_hyperlink(point)
         }
-        let term_lock = self.term.lock();
-        find_from_terminal_point(
-            &term_lock,
-            point,
-            &mut self.hyperlink_regex_searches,
-            self.path_style,
-        )
+        #[cfg(not(feature = "winter-backend"))]
+        {
+            let term_lock = self.term.lock();
+            find_from_terminal_point(
+                &term_lock,
+                point,
+                &mut self.hyperlink_regex_searches,
+                self.path_style,
+            )
+        }
     }
 
     /// The hyperlink or path under a grid point, from the engine.
@@ -2554,6 +2607,11 @@ impl Terminal {
 
     pub fn set_cursor_shape(&mut self, cursor_shape: SettingsCursorShape) {
         set_default_cursor_style(&mut self.term_config, cursor_shape);
+        #[cfg(feature = "winter-backend")]
+        if let Some(shadow) = &mut self.winter_shadow {
+            shadow.set_default_cursor_style(cursor_shape);
+            return;
+        }
         apply_config(&self.term, &self.term_config);
     }
 
@@ -2626,7 +2684,14 @@ impl Terminal {
         self.cwd_history.clear();
         self.pending_cwd_boundary = None;
         self.write_output(bytes, cx);
-        cx.emit(Event::BlinkChanged(cursor_blinking(&self.term.lock())));
+        #[cfg(feature = "winter-backend")]
+        let blinking = match &self.winter_shadow {
+            Some(shadow) => shadow.cursor_blinking(),
+            None => cursor_blinking(&self.term.lock()),
+        };
+        #[cfg(not(feature = "winter-backend"))]
+        let blinking = cursor_blinking(&self.term.lock());
+        cx.emit(Event::BlinkChanged(blinking));
         cx.emit(Event::BreadcrumbsChanged);
         cx.emit(Event::NewNavigationTarget(None));
         cx.emit(Event::OutputReplaced);
@@ -2634,14 +2699,26 @@ impl Terminal {
     }
 
     pub fn total_lines(&self) -> usize {
+        #[cfg(feature = "winter-backend")]
+        if let Some(shadow) = &self.winter_shadow {
+            return shadow.total_lines();
+        }
         total_lines(&self.term.lock_unfair())
     }
 
     pub fn viewport_lines(&self) -> usize {
+        #[cfg(feature = "winter-backend")]
+        if let Some(shadow) = &self.winter_shadow {
+            return shadow.screen_lines();
+        }
         screen_lines(&self.term.lock_unfair())
     }
 
     pub fn used_lines(&self) -> usize {
+        #[cfg(feature = "winter-backend")]
+        if self.winter_shadow.is_some() {
+            return used_lines_from_content(&self.last_content);
+        }
         used_lines(&self.term.lock_unfair())
     }
 
@@ -2715,6 +2792,11 @@ impl Terminal {
     }
 
     pub fn shrink_to_used(&mut self) {
+        #[cfg(feature = "winter-backend")]
+        if let Some(shadow) = &mut self.winter_shadow {
+            shadow.shrink_to_used();
+            return;
+        }
         shrink_to_used(&mut self.term.lock());
     }
 
@@ -2870,10 +2952,25 @@ impl Terminal {
         };
 
         let has_marker = {
-            let term = self.term.lock_unfair();
-            last_non_empty_lines(&term, INIT_COMMAND_STARTUP_MARKER_SEARCH_LINES)
-                .iter()
-                .any(|line| line.contains(marker))
+            #[cfg(feature = "winter-backend")]
+            if let Some(shadow) = &self.winter_shadow {
+                shadow
+                    .last_non_empty_lines(INIT_COMMAND_STARTUP_MARKER_SEARCH_LINES)
+                    .iter()
+                    .any(|line| line.contains(marker))
+            } else {
+                let term = self.term.lock_unfair();
+                last_non_empty_lines(&term, INIT_COMMAND_STARTUP_MARKER_SEARCH_LINES)
+                    .iter()
+                    .any(|line| line.contains(marker))
+            }
+            #[cfg(not(feature = "winter-backend"))]
+            {
+                let term = self.term.lock_unfair();
+                last_non_empty_lines(&term, INIT_COMMAND_STARTUP_MARKER_SEARCH_LINES)
+                    .iter()
+                    .any(|line| line.contains(marker))
+            }
         };
 
         if has_marker {
@@ -2921,6 +3018,18 @@ impl Terminal {
     }
 
     fn clear_for_init_command(&mut self, cx: &mut Context<Self>) {
+        #[cfg(feature = "winter-backend")]
+        if self.winter_shadow.is_some() {
+            let content = {
+                let shadow = self.winter_shadow.as_mut().expect("checked above");
+                shadow.clear_saved_screen();
+                shadow.content(self.last_content.terminal_bounds, &self.last_content)
+            };
+            self.last_content = content;
+            self.reset_cwd_history();
+            cx.emit(Event::Wakeup);
+            return;
+        }
         let mut term = self.term.lock_unfair();
         clear_saved_screen(&mut term);
         self.last_content = make_content(&term, &self.last_content);
@@ -2934,11 +3043,24 @@ impl Terminal {
     /// selection.
     fn note_input(&mut self, input: &[u8]) {
         if !self.is_remote_terminal && input.contains(&b'\r') {
-            let term = self.term.lock_unfair();
-            self.pending_cwd_boundary = Some(Self::scrollback_position(
-                cursor_line(&term),
-                history_size(&term),
-            ));
+            #[cfg(feature = "winter-backend")]
+            if let Some(shadow) = &self.winter_shadow {
+                self.pending_cwd_boundary = Some(shadow.cursor_document_row());
+            } else {
+                let term = self.term.lock_unfair();
+                self.pending_cwd_boundary = Some(Self::scrollback_position(
+                    cursor_line(&term),
+                    history_size(&term),
+                ));
+            }
+            #[cfg(not(feature = "winter-backend"))]
+            {
+                let term = self.term.lock_unfair();
+                self.pending_cwd_boundary = Some(Self::scrollback_position(
+                    cursor_line(&term),
+                    history_size(&term),
+                ));
+            }
         }
 
         self.events.push_back(InternalEvent::Scroll(Scroll::Bottom));
@@ -3402,11 +3524,19 @@ impl Terminal {
     }
 
     pub fn get_content(&self) -> String {
+        #[cfg(feature = "winter-backend")]
+        if let Some(shadow) = &self.winter_shadow {
+            return shadow.content_text();
+        }
         let term = self.term.lock_unfair();
         content_text(&term)
     }
 
     pub fn last_n_non_empty_lines(&self, n: usize) -> Vec<String> {
+        #[cfg(feature = "winter-backend")]
+        if let Some(shadow) = &self.winter_shadow {
+            return shadow.last_non_empty_lines(n);
+        }
         let terminal = self.term.lock_unfair();
         last_non_empty_lines(&terminal, n)
     }
@@ -3963,6 +4093,10 @@ impl Terminal {
         }
 
         let scrollback_position = self.pending_cwd_boundary.take().unwrap_or_else(|| {
+            #[cfg(feature = "winter-backend")]
+            if let Some(shadow) = &self.winter_shadow {
+                return shadow.cursor_document_row();
+            }
             let term = self.term.lock_unfair();
             Self::scrollback_position(cursor_line(&term), history_size(&term))
         });
@@ -4295,6 +4429,30 @@ fn task_summary(task: &TaskState, exit_status: Option<ExitStatus>) -> (bool, Str
         .replace('\n', "\r");
     let command_line = format!("{TASK_DELIMITER}Command: {escaped_command_label}");
     (success, task_line, command_line)
+}
+
+/// The rows a display-only terminal's content occupies, from the projected
+/// screen: the history plus the last occupied row at or below the cursor.
+#[cfg(feature = "winter-backend")]
+fn used_lines_from_content(content: &Content) -> usize {
+    if content.mode.contains(Modes::ALT_SCREEN) {
+        return content.total_lines;
+    }
+    let cursor_line = content.cursor.point.line.max(0) as usize;
+    let last_occupied = ((cursor_line + 1)..content.screen_lines)
+        .rev()
+        .find(|&line| {
+            content
+                .cells
+                .iter()
+                .any(|cell| cell.point.line == line as i32 && cell.cell.character() != ' ')
+        })
+        .unwrap_or(cursor_line);
+    content
+        .total_lines
+        .saturating_sub(content.screen_lines)
+        .saturating_add(last_occupied)
+        .saturating_add(1)
 }
 
 /// Converts bare LFs into CRLFs so output captured from a pipe (rather than a
@@ -6181,11 +6339,12 @@ mod tests {
         });
     }
 
-    /// The engine's URL detection agrees with alacritty's for a plain URL; path
-    /// links still fall back to alacritty.
+    /// The engine's URL detection agrees with alacritty's for a plain URL.
     #[cfg(feature = "winter-backend")]
     #[gpui::test]
     async fn the_winter_url_hyperlink_matches_alacritty(cx: &mut TestAppContext) {
+        use crate::alacritty::find_from_terminal_point;
+
         let (terminal, cx) = init_terminal_test_with_window(cx, b"see https://example.com now\r\n");
         cx.run_until_parked();
 
@@ -6216,6 +6375,8 @@ mod tests {
     #[cfg(feature = "winter-backend")]
     #[gpui::test]
     async fn the_winter_path_hyperlink_matches_alacritty(cx: &mut TestAppContext) {
+        use crate::alacritty::find_from_terminal_point;
+
         let (terminal, cx) = init_terminal_test_with_window(cx, b"src/main.rs:42 done\r\n");
         cx.run_until_parked();
 
@@ -7374,8 +7535,14 @@ mod tests {
                 None
             });
             update_test_entities(&test_entities, cx, |cx: &mut HyperlinkVisualTestContext| {
+                // The engine resolves the hovered link in one step; alacritty's
+                // detection churns the id once more.
+                #[cfg(feature = "winter-backend")]
+                let id_step = 1;
+                #[cfg(not(feature = "winter-backend"))]
+                let id_step = 2;
                 expected_hovered_word =
-                    expected_hovered_word.with_line_and_id(-3, expected_hovered_word.id + 2);
+                    expected_hovered_word.with_line_and_id(-3, expected_hovered_word.id + id_step);
                 cx.assert_hovered_word(Some(&expected_hovered_word));
                 // Use an odd number of lines so the previous grid coordinate contains
                 // OUTPUT_NONE after the scrollback coordinates shift.

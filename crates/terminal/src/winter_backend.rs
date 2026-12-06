@@ -50,12 +50,22 @@ impl WinterBackend {
         self.engine.resize(columns, rows);
     }
 
+    pub(crate) fn shrink_to_used(&mut self) {
+        self.engine.shrink_to_used();
+    }
+
     /// Sends bytes to the program.
     ///
     /// Zed encodes its keys and mouse reports itself (`mappings`), so the
     /// backend takes what that produced rather than re-encoding a toolkit event.
     pub(crate) fn write_bytes(&mut self, bytes: &[u8]) {
         self.engine.write_bytes(bytes);
+    }
+
+    /// Feeds program output straight into the emulator, for a host that read it
+    /// itself or injected it.
+    pub(crate) fn write_output(&mut self, bytes: &[u8]) {
+        self.engine.write_output(bytes);
     }
 
     pub(crate) fn key(&mut self, event: &::winter::input::Event) {
@@ -226,6 +236,54 @@ impl WinterBackend {
 
     pub(crate) fn working_directory(&self) -> Option<&str> {
         self.engine.working_directory()
+    }
+
+    /// How many rows the live screen has.
+    pub(crate) fn screen_lines(&self) -> usize {
+        self.engine.size().1.max(0) as usize
+    }
+
+    /// How many rows the document holds, history included.
+    pub(crate) fn total_lines(&mut self) -> usize {
+        self.screen_lines()
+            .saturating_add(self.engine.max_scroll().max(0) as usize)
+    }
+
+    /// Every document row's text, top to bottom.
+    pub(crate) fn content_text(&mut self) -> String {
+        let height = self.total_lines() as i32;
+        self.engine.history_text(height, height.max(0) as usize)
+    }
+
+    /// The last `count` non-empty lines, oldest first.
+    pub(crate) fn last_non_empty_lines(&mut self, count: usize) -> Vec<String> {
+        let mut lines = Vec::new();
+        let mut row = self.total_lines() as i32 - 1;
+        while row >= 0 && lines.len() < count {
+            let text = self.engine.row_text(row);
+            let line = text.trim_end();
+            if !line.is_empty() {
+                lines.push(line.to_owned());
+            }
+            row -= 1;
+        }
+        lines.reverse();
+        lines
+    }
+
+    /// The document row of the program's cursor, history included.
+    ///
+    /// This is what `history_size + cursor_line` meant to alacritty: the live
+    /// screen starts at `document_height - height`, so a screen row plus that
+    /// base is the cursor's absolute row.
+    pub(crate) fn cursor_document_row(&mut self) -> i32 {
+        let screen = self.engine.snapshot();
+        screen.top + screen.cursor.1
+    }
+
+    /// Whether the cursor is blinking, from the engine's cursor style.
+    pub(crate) fn cursor_blinking(&mut self) -> bool {
+        self.engine.snapshot().cursor_blinking
     }
 
     /// Projects the visible screen into the shape `terminal_view` paints.

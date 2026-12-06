@@ -1,3 +1,11 @@
+#![cfg_attr(
+    feature = "winter-backend",
+    allow(
+        dead_code,
+        reason = "the engine resolves links; alacritty's path stays for the fallback and the differential tests"
+    )
+)]
+
 use alacritty_terminal::{
     Term,
     event::EventListener,
