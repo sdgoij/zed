@@ -47,6 +47,11 @@ use crate::{
 pub(super) use hyperlinks::{HyperlinkMatch, RegexSearches};
 
 pub(super) type AlacrittyPty = tty::Pty;
+
+/// The cells that end a word for semantic selection: alacritty's default set
+/// with `─` added, which is what Zed's terminal config uses.
+#[cfg(feature = "winter-backend")]
+pub(super) const ZED_SEMANTIC_ESCAPE_CHARS: &str = ",│`|:\"' ()[]{}<>\t─";
 pub(super) type AlacrittyTerm = Term<ZedListener>;
 pub(super) type AlacrittyTermConfig = Config;
 pub(super) type AlacrittyTermLock = FairMutex<AlacrittyTerm>;

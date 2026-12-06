@@ -66,6 +66,11 @@ impl WinterBackend {
         self.engine.set_selection(selection);
     }
 
+    /// Selects the bracket pair or word under a screen cell.
+    pub(crate) fn select_word_at(&mut self, cell: (i32, i32)) {
+        self.engine.select_word_at(cell);
+    }
+
     /// The text of the current selection.
     pub(crate) fn selection_text(&mut self) -> Option<String> {
         self.engine.selection_text()
@@ -74,6 +79,11 @@ impl WinterBackend {
     /// A handle that searches the document off the engine's thread.
     pub(crate) fn search_handle(&mut self) -> ::winter::term_control::SearchHandle {
         self.engine.search_handle()
+    }
+
+    /// Sets the cells that end a word for semantic selection.
+    pub(crate) fn set_semantic_escape_chars(&mut self, chars: &str) {
+        self.engine.set_semantic_escape_chars(chars);
     }
 
     /// Drops the events Winter raises; the alacritty term still drives the UI.

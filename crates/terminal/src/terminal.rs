@@ -1684,6 +1684,7 @@ impl WinterShadow {
         );
         backend.set_default_cursor_style(cursor_shape);
         backend.set_alternate_scroll(alternate_scroll);
+        backend.set_semantic_escape_chars(crate::alacritty::ZED_SEMANTIC_ESCAPE_CHARS);
         backend
     }
 
@@ -1731,6 +1732,11 @@ impl WinterShadow {
 
     fn set_selection(&mut self, selection: Option<::winter::Selection>) {
         self.backend.borrow_mut().set_selection(selection);
+    }
+
+    #[cfg(test)]
+    fn select_word_at(&mut self, cell: (i32, i32)) {
+        self.backend.borrow_mut().select_word_at(cell);
     }
 
     fn selection_text(&self) -> Option<String> {
@@ -5530,6 +5536,38 @@ mod tests {
                     terminal.last_content.selection, alacritty.selection,
                     "{ty:?}"
                 );
+            }
+        });
+    }
+
+    /// Winter's bracket- and escape-aware word selection matches alacritty's
+    /// semantic expansion for the same cell.
+    #[cfg(feature = "winter-backend")]
+    #[gpui::test]
+    async fn the_winter_word_and_bracket_selection_match_alacritty(cx: &mut TestAppContext) {
+        let (terminal, cx) = init_terminal_test_with_window(cx, b"a(b[c]d)e foo/bar\r\n");
+        cx.run_until_parked();
+
+        cx.update_window_entity(&terminal, |terminal, window, cx| {
+            for (line, column) in [(0i32, 0i32), (0, 1), (0, 3), (0, 10)] {
+                let selection = Selection::new(
+                    SelectionType::Semantic,
+                    Point {
+                        line,
+                        column: column as usize,
+                    },
+                    SelectionSide::Left,
+                );
+                terminal.set_selection(Some(selection));
+                terminal.sync(MouseInputMode::ReportToTerminal, window, cx);
+                let expected = terminal.last_content.selection;
+
+                let bounds = terminal.last_content.terminal_bounds;
+                let shadow = terminal.winter_shadow.as_mut().expect("a winter shadow");
+                shadow.select_word_at((column, line));
+                let actual = shadow.content(bounds, &terminal.last_content).selection;
+
+                assert_eq!(actual, expected, "at {line}:{column}");
             }
         });
     }
