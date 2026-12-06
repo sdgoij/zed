@@ -2742,7 +2742,10 @@ impl Terminal {
 
         let bounds = self.last_content.terminal_bounds;
         let mut content = shadow.content(bounds, &self.last_content);
-        content.selection_text = alacritty.selection_text;
+        // The hovered word is still alacritty's: it comes from its hyperlink
+        // detection, which Winter does not port (DESIGN-winter.md, E.9). The
+        // line-change flag travels with it, because `sync` resets the hover
+        // whenever the flag says the grid changed.
         content.last_hovered_word = alacritty.last_hovered_word;
         content.grid_lines_change = alacritty.grid_lines_change;
         content
