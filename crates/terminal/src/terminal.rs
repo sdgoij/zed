@@ -1576,7 +1576,9 @@ enum TerminalType {
 /// compared against it on every real input (DESIGN-winter.md, phase 1).
 #[cfg(feature = "winter-backend")]
 struct WinterShadow {
-    backend: crate::winter_backend::WinterBackend,
+    /// The engine behind a cell, because `Terminal::selection_text` reads it
+    /// through a shared reference and building the text must stay on demand.
+    backend: std::cell::RefCell<crate::winter_backend::WinterBackend>,
     /// The queue a display-only terminal is fed through; a pty's bytes arrive
     /// through the connection instead.
     queue: Option<::winter::term_connection::Queue>,
@@ -1594,14 +1596,13 @@ impl WinterShadow {
         alternate_scroll: AlternateScroll,
     ) -> Self {
         let queue = ::winter::term_connection::Queue::default();
-        let backend = Self::backend(
-            Box::new(queue.clone()),
-            bounds,
-            cursor_shape,
-            alternate_scroll,
-        );
         Self {
-            backend,
+            backend: std::cell::RefCell::new(Self::backend(
+                Box::new(queue.clone()),
+                bounds,
+                cursor_shape,
+                alternate_scroll,
+            )),
             queue: Some(queue),
             metrics: Arc::new(crate::winter::CellMetrics::default()),
             cursor_shape,
@@ -1617,7 +1618,12 @@ impl WinterShadow {
         alternate_scroll: AlternateScroll,
     ) -> Self {
         Self {
-            backend: Self::backend(Box::new(connection), bounds, cursor_shape, alternate_scroll),
+            backend: std::cell::RefCell::new(Self::backend(
+                Box::new(connection),
+                bounds,
+                cursor_shape,
+                alternate_scroll,
+            )),
             queue: None,
             metrics,
             cursor_shape,
@@ -1648,8 +1654,16 @@ impl WinterShadow {
         self.pump();
     }
 
+    fn write_bytes(&mut self, bytes: &[u8]) {
+        self.backend.borrow_mut().write_bytes(bytes);
+    }
+
     fn pump(&mut self) {
-        self.backend.pump();
+        self.backend.borrow_mut().pump();
+    }
+
+    fn discard_events(&mut self) {
+        self.backend.borrow_mut().discard_events();
     }
 
     fn resize(&mut self, bounds: TerminalBounds) {
@@ -1657,18 +1671,38 @@ impl WinterShadow {
             f32::from(bounds.cell_width).clamp(0., f32::from(u16::MAX)) as u16,
             f32::from(bounds.line_height).clamp(0., f32::from(u16::MAX)) as u16,
         );
-        self.backend.resize(
+        self.backend.borrow_mut().resize(
             bounds.num_columns().max(1) as i32,
             bounds.num_lines().max(1) as i32,
         );
     }
 
-    #[allow(
-        dead_code,
-        reason = "the shadow's differential test reads it; the switch will"
-    )]
+    fn scroll_to(&mut self, scroll: i32) {
+        self.backend.borrow_mut().scroll_to(scroll);
+    }
+
+    fn max_scroll(&self) -> i32 {
+        self.backend.borrow_mut().max_scroll()
+    }
+
+    fn clear_saved_screen(&mut self) {
+        self.backend.borrow_mut().clear_saved_screen();
+    }
+
+    fn set_selection(&mut self, selection: Option<::winter::Selection>) {
+        self.backend.borrow_mut().set_selection(selection);
+    }
+
+    fn drag(&mut self, cell: (i32, i32)) {
+        self.backend.borrow_mut().drag(cell);
+    }
+
+    fn selection_text(&self) -> Option<String> {
+        self.backend.borrow_mut().selection_text()
+    }
+
     fn content(&mut self, bounds: TerminalBounds, last: &Content) -> Content {
-        self.backend.content(bounds, last)
+        self.backend.borrow_mut().content(bounds, last)
     }
 
     /// Throws the old screen away when the host replaces a display-only output.
@@ -1943,7 +1977,7 @@ impl Terminal {
                 clear_saved_screen(term);
                 #[cfg(feature = "winter-backend")]
                 if let Some(shadow) = &mut self.winter_shadow {
-                    shadow.backend.clear_saved_screen();
+                    shadow.clear_saved_screen();
                 }
                 self.reset_cwd_history();
                 cx.emit(Event::Wakeup);
@@ -1968,10 +2002,10 @@ impl Terminal {
             }
             InternalEvent::SetSelection(selection) => {
                 trace!("Setting selection: selection={selection:?}");
-                set_term_selection(term, selection.as_ref());
+                self.apply_selection(term, selection.as_ref());
 
                 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-                if let Some(selection_text) = selection_text(term) {
+                if let Some(selection_text) = self.compute_selection_text() {
                     cx.write_to_primary(ClipboardItem::new_string(selection_text));
                 }
 
@@ -1988,9 +2022,9 @@ impl Terminal {
                     display_offset(term),
                 );
 
-                if update_term_selection(term, point, side) {
+                if self.apply_selection_update(term, point, side) {
                     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-                    if let Some(selection_text) = selection_text(term) {
+                    if let Some(selection_text) = self.compute_selection_text() {
                         cx.write_to_primary(ClipboardItem::new_string(selection_text));
                     }
 
@@ -2001,7 +2035,7 @@ impl Terminal {
 
             InternalEvent::Copy(keep_selection) => {
                 trace!("Copying selection: keep_selection={keep_selection:?}");
-                if let Some(txt) = selection_text(term) {
+                if let Some(txt) = self.compute_selection_text() {
                     cx.write_to_clipboard(ClipboardItem::new_string(txt));
                     if !keep_selection.unwrap_or_else(|| {
                         let settings = TerminalSettings::get_global(cx);
@@ -2160,10 +2194,14 @@ impl Terminal {
     /// The selected text as of the first call after the latest sync, which locks the terminal.
     /// Sync doesn't build it, since copying a large selection on every frame is slow.
     pub fn selection_text(&self) -> Option<&str> {
+        if self.last_content.selection_text.get().is_none() {
+            let text = self.compute_selection_text();
+            self.last_content.selection_text.get_or_init(|| text);
+        }
         self.last_content
             .selection_text
-            .get_or_init(|| selection_text(&self.term.lock_unfair()))
-            .as_deref()
+            .get()
+            .and_then(|text| text.as_deref())
     }
 
     pub fn set_cursor_shape(&mut self, cursor_shape: SettingsCursorShape) {
@@ -2391,7 +2429,7 @@ impl Terminal {
         if matches!(&self.terminal_type, TerminalType::Pty { .. })
             && let Some(shadow) = &mut self.winter_shadow
         {
-            shadow.backend.write_bytes(&input);
+            shadow.write_bytes(&input);
             return;
         }
         if let TerminalType::Pty {
@@ -2696,7 +2734,7 @@ impl Terminal {
         #[cfg(feature = "winter-backend")]
         if let Some(shadow) = &mut self.winter_shadow {
             shadow.pump();
-            shadow.backend.discard_events();
+            shadow.discard_events();
         }
         let term = self.term.clone();
         let mut terminal = term.lock_unfair();
@@ -2709,11 +2747,8 @@ impl Terminal {
         if let Some(shadow) = &mut self.winter_shadow {
             // Scrolling still runs through alacritty's display offset; the
             // engine follows it so its snapshot shows the same rows.
-            shadow.backend.scroll_to(display_offset(&terminal) as i32);
+            shadow.scroll_to(display_offset(&terminal) as i32);
         }
-
-        #[cfg(feature = "winter-backend")]
-        self.mirror_selection(&terminal);
 
         self.last_content = self.content_for_display(&mut terminal);
         if self.last_content.grid_lines_change == GridLinesChange::Changed {
@@ -2751,31 +2786,74 @@ impl Terminal {
         content
     }
 
-    /// Mirrors alacritty's selection into the engine, in document coordinates.
-    ///
-    /// Selection is still edited through the alacritty term — the drag, vi mode
-    /// and semantic expansion all live there — so this copies whatever range it
-    /// settled on rather than re-deriving the gesture.
+    /// Mirrors the selection into whichever emulator owns it.
     #[cfg(feature = "winter-backend")]
-    fn mirror_selection(&mut self, term: &AlacrittyTerm) {
-        let Some(shadow) = &mut self.winter_shadow else {
-            return;
-        };
-        if shadow.backend.selection().is_none() && term.selection.is_none() {
-            return;
+    fn apply_selection(&mut self, term: &mut AlacrittyTerm, selection: Option<&Selection>) {
+        match &mut self.winter_shadow {
+            Some(shadow) => {
+                let history = shadow.max_scroll();
+                let selection = selection.map(|selection| ::winter::Selection {
+                    anchor: (
+                        selection.start.point.column as i32,
+                        selection.start.point.line + history,
+                    ),
+                    end: (
+                        selection.end.point.column as i32,
+                        selection.end.point.line + history,
+                    ),
+                    block: false,
+                });
+                shadow.set_selection(selection);
+            }
+            None => set_term_selection(term, selection),
         }
+    }
 
-        let history = shadow.backend.max_scroll();
-        let selection = term
-            .selection
-            .as_ref()
-            .and_then(|selection| selection.to_range(term))
-            .map(|range| ::winter::Selection {
-                anchor: (range.start.column.0 as i32, range.start.line.0 + history),
-                end: (range.end.column.0 as i32, range.end.line.0 + history),
-                block: range.is_block,
-            });
-        shadow.backend.set_selection(selection);
+    #[cfg(not(feature = "winter-backend"))]
+    fn apply_selection(&mut self, term: &mut AlacrittyTerm, selection: Option<&Selection>) {
+        set_term_selection(term, selection);
+    }
+
+    /// Extends the selection to a grid point, in whichever emulator owns it.
+    #[cfg(feature = "winter-backend")]
+    fn apply_selection_update(
+        &mut self,
+        term: &mut AlacrittyTerm,
+        point: Point,
+        side: SelectionSide,
+    ) -> bool {
+        match &mut self.winter_shadow {
+            Some(shadow) => {
+                let row = point.line + display_offset(term) as i32;
+                shadow.drag((point.column as i32, row));
+                true
+            }
+            None => update_term_selection(term, point, side),
+        }
+    }
+
+    #[cfg(not(feature = "winter-backend"))]
+    fn apply_selection_update(
+        &mut self,
+        term: &mut AlacrittyTerm,
+        point: Point,
+        side: SelectionSide,
+    ) -> bool {
+        update_term_selection(term, point, side)
+    }
+
+    /// The text of whatever selection is current.
+    #[cfg(feature = "winter-backend")]
+    fn compute_selection_text(&self) -> Option<String> {
+        match &self.winter_shadow {
+            Some(shadow) => shadow.selection_text(),
+            None => selection_text(&self.term.lock_unfair()),
+        }
+    }
+
+    #[cfg(not(feature = "winter-backend"))]
+    fn compute_selection_text(&self) -> Option<String> {
+        selection_text(&self.term.lock_unfair())
     }
 
     #[cfg(not(feature = "winter-backend"))]
@@ -5352,11 +5430,10 @@ mod tests {
         });
     }
 
-    /// The selection the frame paints comes from Winter, and the same range
-    /// alacritty recorded.
+    /// A gesture is applied to Winter directly and painted from its project.
     #[cfg(feature = "winter-backend")]
     #[gpui::test]
-    async fn the_winter_selection_matches_alacritty(cx: &mut TestAppContext) {
+    async fn the_winter_selection_follows_the_gesture(cx: &mut TestAppContext) {
         let (terminal, cx) = init_terminal_test_with_window(cx, b"hello world\r\nsecond line\r\n");
         cx.run_until_parked();
 
@@ -5376,9 +5453,15 @@ mod tests {
             terminal.set_selection(Some(selection));
             terminal.sync(MouseInputMode::ReportToTerminal, window, cx);
 
-            let alacritty = make_content(&terminal.term.lock_unfair(), &terminal.last_content);
-            assert!(alacritty.selection.is_some());
-            assert_eq!(terminal.last_content.selection, alacritty.selection);
+            assert_eq!(
+                terminal.last_content.selection,
+                Some(SelectionRange {
+                    start: Point { line: 0, column: 0 },
+                    end: Point { line: 0, column: 4 },
+                    is_block: false,
+                })
+            );
+            assert_eq!(terminal.selection_text(), Some("hello"));
         });
     }
 
@@ -5407,14 +5490,11 @@ mod tests {
         terminal.update(cx, |terminal, cx| {
             terminal.write_output(b"old history\r\n\x1b[?1049h\x1b[Hold alternate", cx);
             {
-                let mut term = terminal.term.lock();
-                alacritty::set_selection(
-                    &mut term,
-                    Some(&Selection::simple_range(Range::new(
-                        Point::new(0, 0),
-                        Point::new(0, 2),
-                    ))),
-                );
+                let term = terminal.term.clone();
+                let mut term = term.lock();
+                let selection =
+                    Selection::simple_range(Range::new(Point::new(0, 0), Point::new(0, 2)));
+                terminal.apply_selection(&mut term, Some(&selection));
                 terminal.last_content = make_content(&term, &terminal.last_content);
             }
             assert_eq!(terminal.selection_text(), Some("old"));

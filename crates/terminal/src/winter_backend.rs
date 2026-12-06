@@ -66,8 +66,14 @@ impl WinterBackend {
         self.engine.set_selection(selection);
     }
 
-    pub(crate) fn selection(&self) -> Option<&::winter::Selection> {
-        self.engine.selection()
+    /// Extends the selection to a screen cell, for a drag.
+    pub(crate) fn drag(&mut self, cell: (i32, i32)) {
+        self.engine.drag(cell);
+    }
+
+    /// The text of the current selection.
+    pub(crate) fn selection_text(&mut self) -> Option<String> {
+        self.engine.selection_text()
     }
 
     /// Drops the events Winter raises; the alacritty term still drives the UI.
