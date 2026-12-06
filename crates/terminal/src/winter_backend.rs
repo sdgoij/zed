@@ -23,7 +23,7 @@ use winter::{CursorType, TextAttribute, TextColor, UnderlineStyle};
 use crate::terminal_settings::{AlternateScroll, CursorShape as SettingsCursorShape};
 use crate::{
     Cell, Color, Content, Cursor, CursorShape, GridLinesChange, IndexedCell, Modes, NamedColor,
-    Point, Rgb, SelectionRange, TerminalBounds,
+    Point, Range, Rgb, SelectionRange, TerminalBounds,
 };
 
 /// Winter's engine, viewed as Zed's terminal state.
@@ -277,6 +277,39 @@ impl WinterBackend {
             });
         let history = (total_lines - screen.height as usize) as i32;
 
+        // The viewport changed when the screen size changed, or when output
+        // moved the rows by an amount the display offset did not follow. The
+        // hovered word survives only an unchanged viewport, shifted by the
+        // offset the way alacritty's projection did.
+        let grid_size_changed =
+            screen.width != last.columns as i32 || screen.height != last.screen_lines as i32;
+        let total_lines_delta = total_lines as i64 - last.total_lines as i64;
+        let display_offset_delta = display_offset as i64 - last.display_offset as i64;
+        let grid_lines_change = if grid_size_changed || total_lines_delta != display_offset_delta {
+            GridLinesChange::Changed
+        } else {
+            GridLinesChange::Unchanged
+        };
+        let last_hovered_word = match &last.last_hovered_word {
+            Some(word) if grid_lines_change == GridLinesChange::Unchanged => {
+                let mut word = word.clone();
+                if total_lines_delta != 0 {
+                    word.word_match = Range::new(
+                        Point::new(
+                            word.word_match.start().line - display_offset_delta as i32,
+                            word.word_match.start().column,
+                        ),
+                        Point::new(
+                            word.word_match.end().line - display_offset_delta as i32,
+                            word.word_match.end().column,
+                        ),
+                    );
+                }
+                Some(word)
+            }
+            _ => None,
+        };
+
         Content {
             cells: project_cells(&screen, display_offset as i32),
             mode: project_modes(&self.engine, &screen),
@@ -295,12 +328,8 @@ impl WinterBackend {
             },
             cursor_char,
             terminal_bounds: bounds,
-            last_hovered_word: None,
-            grid_lines_change: if total_lines != last.total_lines {
-                GridLinesChange::Changed
-            } else {
-                GridLinesChange::Unchanged
-            },
+            last_hovered_word,
+            grid_lines_change,
             scrolled_to_top: display_offset as i32 >= history,
             scrolled_to_bottom: display_offset == 0,
             bottom_row_occupied,

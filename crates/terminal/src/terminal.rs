@@ -3219,20 +3219,11 @@ impl Terminal {
     /// alacritty term, which is fed the same bytes in the same coordinates.
     #[cfg(feature = "winter-backend")]
     fn content_for_display(&mut self, term: &mut AlacrittyTerm) -> Content {
-        let alacritty = make_content(term, &self.last_content);
         let Some(shadow) = &mut self.winter_shadow else {
-            return alacritty;
+            return make_content(term, &self.last_content);
         };
 
-        let bounds = self.last_content.terminal_bounds;
-        let mut content = shadow.content(bounds, &self.last_content);
-        // The hovered word is still alacritty's: it comes from its hyperlink
-        // detection, which Winter does not port (DESIGN-winter.md, E.9). The
-        // line-change flag travels with it, because `sync` resets the hover
-        // whenever the flag says the grid changed.
-        content.last_hovered_word = alacritty.last_hovered_word;
-        content.grid_lines_change = alacritty.grid_lines_change;
-        content
+        shadow.content(self.last_content.terminal_bounds, &self.last_content)
     }
 
     /// Applies the selection to the alacritty term and, outside vi mode, seeds
