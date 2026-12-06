@@ -3,7 +3,10 @@ mod mappings;
 mod alacritty;
 mod pty_info;
 pub mod terminal_settings;
+#[cfg(feature = "winter-backend")]
 mod winter;
+#[cfg(feature = "winter-backend")]
+mod winter_backend;
 
 #[cfg(not(windows))]
 use anyhow::Context as _;

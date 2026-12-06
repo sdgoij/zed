@@ -18440,6 +18440,7 @@ dependencies = [
  "theme",
  "theme_settings",
  "thiserror 2.0.21",
+ "unicode-width 0.2.2",
  "url",
  "urlencoding",
  "util",

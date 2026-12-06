@@ -516,6 +516,12 @@ fn terminal_cell_from_alacritty(cell: &AlacCell) -> Cell {
 }
 
 impl Cell {
+    /// Wraps a cell assembled outside alacritty's grid.
+    #[cfg(feature = "winter-backend")]
+    pub(crate) fn from_alacritty(cell: AlacrittyCell) -> Self {
+        Self { cell }
+    }
+
     #[inline]
     pub fn character(&self) -> char {
         self.cell.c

@@ -1,0 +1,457 @@
+//! Winter's engine behind Zed's [`Content`].
+//!
+//! `terminal_view` paints [`Content`], so the backend's job is to project
+//! Winter's screen into it: rows of cells with alacritty-compatible colours and
+//! flags, the cursor, the modes and the scroll facts. Keeping the projection
+//! here means the rest of the terminal sees no Winter type at all
+//! (DESIGN-winter.md, Appendix E.6).
+#![allow(
+    dead_code,
+    reason = "the terminal adopts this backend in a follow-up commit"
+)]
+
+use alacritty_terminal::term::cell::{Cell as AlacrittyCell, Flags};
+use unicode_width::UnicodeWidthChar;
+
+use winter::embed::Engine;
+use winter::grid::{RowSnapshot, Screen};
+use winter::term_connection::Connection;
+use winter::{CursorType, TextAttribute, TextColor};
+
+use crate::terminal_settings::{AlternateScroll, CursorShape as SettingsCursorShape};
+use crate::{
+    Cell, Color, Content, Cursor, CursorShape, GridLinesChange, IndexedCell, Modes, NamedColor,
+    Point, Rgb, SelectionRange, TerminalBounds,
+};
+
+/// Winter's engine, viewed as Zed's terminal state.
+pub(crate) struct WinterBackend {
+    engine: Engine,
+}
+
+impl WinterBackend {
+    pub(crate) fn new(connection: Box<dyn Connection>, columns: i32, rows: i32) -> Self {
+        Self {
+            engine: Engine::new(connection, columns, rows),
+        }
+    }
+
+    pub(crate) fn size(&self) -> (i32, i32) {
+        self.engine.size()
+    }
+
+    pub(crate) fn pump(&mut self) -> bool {
+        self.engine.pump()
+    }
+
+    pub(crate) fn resize(&mut self, columns: i32, rows: i32) {
+        self.engine.resize(columns, rows);
+    }
+
+    /// Tells the program whether the pane has focus (DECSET 1004).
+    pub(crate) fn focus(&mut self, focused: bool) {
+        self.engine.focus(focused);
+    }
+
+    pub(crate) fn set_alternate_scroll(&mut self, alternate: AlternateScroll) {
+        self.engine
+            .set_alternate_scroll(matches!(alternate, AlternateScroll::On));
+    }
+
+    pub(crate) fn set_default_cursor_style(&mut self, shape: SettingsCursorShape) {
+        self.engine.set_default_cursor_style(cursor_type(shape));
+    }
+
+    pub(crate) fn scroll(&self) -> i32 {
+        self.engine.scroll()
+    }
+
+    pub(crate) fn max_scroll(&mut self) -> i32 {
+        self.engine.max_scroll()
+    }
+
+    pub(crate) fn scroll_to(&mut self, scroll: i32) {
+        self.engine.scroll_to(scroll);
+    }
+
+    pub(crate) fn title(&self) -> Option<&str> {
+        self.engine.title()
+    }
+
+    pub(crate) fn working_directory(&self) -> Option<&str> {
+        self.engine.working_directory()
+    }
+
+    /// Projects the visible screen into the shape `terminal_view` paints.
+    pub(crate) fn content(&mut self, bounds: TerminalBounds, last: &Content) -> Content {
+        let screen = self.engine.snapshot();
+        let selection = self.engine.selection().map(|selection| {
+            let (mut start, mut end) = (
+                Point {
+                    line: selection.anchor.1 - screen.top,
+                    column: selection.anchor.0.max(0) as usize,
+                },
+                Point {
+                    line: selection.end.1 - screen.top,
+                    column: selection.end.0.max(0) as usize,
+                },
+            );
+            if end < start {
+                std::mem::swap(&mut start, &mut end);
+            }
+            SelectionRange {
+                start,
+                end,
+                is_block: selection.block,
+            }
+        });
+
+        let display_offset = (screen.document_height - screen.height - screen.top).max(0) as usize;
+        let total_lines = screen.document_height as usize;
+        let (column, line) = screen.cursor;
+        let cursor_visible = screen.cursor_visible;
+        let cursor_shape = if cursor_visible {
+            cursor_shape(screen.cursor_shape)
+        } else {
+            CursorShape::Hidden
+        };
+        let cursor_char = screen
+            .rows
+            .get(line.max(0) as usize)
+            .and_then(|row| char_at(row, column))
+            .unwrap_or(' ');
+        let bottom_row_occupied = line as usize + 1 >= screen.rows.len()
+            || screen.rows.last().is_some_and(|row| {
+                row.runs
+                    .iter()
+                    .any(|run| run.text.chars().any(|character| character != ' '))
+            });
+        let history = (total_lines - screen.height as usize) as i32;
+
+        Content {
+            cells: project_cells(&screen),
+            mode: project_modes(&self.engine, &screen),
+            total_lines,
+            display_offset,
+            columns: screen.width.max(0) as usize,
+            screen_lines: screen.height.max(0) as usize,
+            selection_text: Default::default(),
+            selection,
+            cursor: Cursor {
+                shape: cursor_shape,
+                point: Point {
+                    line: line.max(0),
+                    column: column.max(0) as usize,
+                },
+            },
+            cursor_char,
+            terminal_bounds: bounds,
+            last_hovered_word: None,
+            grid_lines_change: if total_lines != last.total_lines {
+                GridLinesChange::Changed
+            } else {
+                GridLinesChange::Unchanged
+            },
+            scrolled_to_top: display_offset as i32 >= history,
+            scrolled_to_bottom: display_offset == 0,
+            bottom_row_occupied,
+        }
+    }
+}
+
+/// Builds Zed's cells from the runs of one screen.
+fn project_cells(screen: &Screen) -> Vec<IndexedCell> {
+    let capacity = (screen.width.max(0) * screen.height.max(0)) as usize;
+    let mut cells: Vec<(Point, AlacrittyCell)> = Vec::with_capacity(capacity);
+
+    for (line, row) in screen.rows.iter().enumerate() {
+        for run in &row.runs {
+            let mut column = run.column;
+            for character in run.text.chars() {
+                // A combining mark belongs to the cell before it, which is how
+                // the buffer holds it (DESIGN-winter.md, Appendix E.9).
+                let width = UnicodeWidthChar::width(character).unwrap_or(1);
+                if width == 0 {
+                    if let Some((_, last)) = cells.last_mut() {
+                        last.push_zerowidth(character);
+                    }
+                    continue;
+                }
+
+                let mut cell = compatible_cell(&run.attribute, character);
+                if width == 2 {
+                    cell.flags.insert(Flags::WIDE_CHAR);
+                }
+                cells.push((
+                    Point {
+                        line: line as i32,
+                        column: column.max(0) as usize,
+                    },
+                    cell,
+                ));
+
+                if width == 2 {
+                    let mut spacer = compatible_cell(&run.attribute, ' ');
+                    spacer.flags.insert(Flags::WIDE_CHAR_SPACER);
+                    cells.push((
+                        Point {
+                            line: line as i32,
+                            column: (column + 1).max(0) as usize,
+                        },
+                        spacer,
+                    ));
+                }
+                column += width as i32;
+            }
+        }
+    }
+
+    cells
+        .into_iter()
+        .map(|(point, cell)| IndexedCell {
+            point,
+            cell: Cell::from_alacritty(cell),
+        })
+        .collect()
+}
+
+/// One cell with `attribute`'s colours and flags.
+fn compatible_cell(attribute: &TextAttribute, character: char) -> AlacrittyCell {
+    let mut cell = AlacrittyCell::default();
+    cell.c = character;
+    cell.fg = color(attribute.get_foreground(), false);
+    cell.bg = color(attribute.get_background(), true);
+    cell.flags = flags(attribute);
+    cell
+}
+
+fn color(text: TextColor, background: bool) -> Color {
+    if text.is_default() {
+        Color::Named(if background {
+            NamedColor::Background
+        } else {
+            NamedColor::Foreground
+        })
+    } else if text.is_rgb() {
+        Color::Spec(Rgb {
+            r: text.get_r(),
+            g: text.get_g(),
+            b: text.get_b(),
+        })
+    } else {
+        Color::Indexed(text.get_index())
+    }
+}
+
+fn flags(attribute: &TextAttribute) -> Flags {
+    let mut flags = Flags::empty();
+    if attribute.is_bold(true) {
+        flags.insert(Flags::BOLD);
+    }
+    if attribute.is_faint() {
+        flags.insert(Flags::DIM);
+    }
+    if attribute.is_italic() {
+        flags.insert(Flags::ITALIC);
+    }
+    if attribute.is_invisible() {
+        flags.insert(Flags::HIDDEN);
+    }
+    if attribute.is_crossed_out() {
+        flags.insert(Flags::STRIKEOUT);
+    }
+    if attribute.is_reverse_video() {
+        flags.insert(Flags::INVERSE);
+    }
+    // Underline styles are not reachable: `TextAttribute::get_underline_style`
+    // returns `types::UnderlineStyle`, which winter does not re-export yet.
+    flags
+}
+
+fn project_modes(engine: &Engine, screen: &Screen) -> Modes {
+    let input = engine.input_modes();
+    let mut modes = Modes::NONE;
+
+    if input.cursor_key {
+        modes.insert(Modes::APP_CURSOR);
+    }
+    if input.keypad {
+        modes.insert(Modes::APP_KEYPAD);
+    }
+    if screen.cursor_visible {
+        modes.insert(Modes::SHOW_CURSOR);
+    }
+    if input.line_feed {
+        modes.insert(Modes::LINE_FEED_NEW_LINE);
+    }
+    if input.focus_event {
+        modes.insert(Modes::FOCUS_IN_OUT);
+    }
+    if input.alternate_scroll {
+        modes.insert(Modes::ALTERNATE_SCROLL);
+    }
+    if input.in_alternate_buffer {
+        modes.insert(Modes::ALT_SCREEN);
+    }
+    if input.sgr_mouse {
+        modes.insert(Modes::SGR_MOUSE);
+    }
+    if input.utf8_mouse {
+        modes.insert(Modes::UTF8_MOUSE);
+    }
+    if input.default_mouse {
+        modes.insert(Modes::MOUSE_REPORT_CLICK);
+    }
+    if input.button_event_mouse {
+        modes.insert(Modes::MOUSE_DRAG);
+    }
+    if input.any_event_mouse {
+        modes.insert(Modes::MOUSE_MOTION);
+    }
+    if engine.bracketed_paste() {
+        modes.insert(Modes::BRACKETED_PASTE);
+    }
+    // Winter's `InputModes` does not carry DECAWM, DECOM or IRM, so LINE_WRAP,
+    // ORIGIN and INSERT stay unset until the facade exposes them.
+    modes
+}
+
+fn char_at(row: &RowSnapshot, column: i32) -> Option<char> {
+    for run in &row.runs {
+        let mut at = run.column;
+        for character in run.text.chars() {
+            let width = UnicodeWidthChar::width(character).unwrap_or(1);
+            if width == 0 {
+                continue;
+            }
+            if at <= column && column < at + width as i32 {
+                return Some(character);
+            }
+            at += width as i32;
+        }
+    }
+    None
+}
+
+fn cursor_type(shape: SettingsCursorShape) -> CursorType {
+    match shape {
+        SettingsCursorShape::Block => CursorType::FullBox,
+        SettingsCursorShape::Underline => CursorType::Underscore,
+        SettingsCursorShape::Bar => CursorType::VerticalBar,
+        SettingsCursorShape::Hollow => CursorType::EmptyBox,
+    }
+}
+
+fn cursor_shape(shape: CursorType) -> CursorShape {
+    match shape {
+        CursorType::Legacy | CursorType::FullBox => CursorShape::Block,
+        CursorType::EmptyBox => CursorShape::HollowBlock,
+        CursorType::Underscore | CursorType::DoubleUnderscore => CursorShape::Underline,
+        CursorType::VerticalBar => CursorShape::Bar,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{Bounds, px};
+    use winter::term_connection::Queue;
+
+    fn bounds() -> TerminalBounds {
+        TerminalBounds::new(px(16.), px(8.), Bounds::default())
+    }
+
+    fn backend(columns: i32, rows: i32) -> (WinterBackend, Queue) {
+        let queue = Queue::default();
+        let backend = WinterBackend::new(Box::new(queue.clone()), columns, rows);
+        (backend, queue)
+    }
+
+    #[test]
+    fn fed_bytes_become_cells_and_a_cursor() {
+        let (mut backend, queue) = backend(4, 2);
+        queue.feed(b"hi");
+        assert!(backend.pump());
+
+        let content = backend.content(bounds(), &Content::default());
+
+        assert_eq!(content.cells.len(), 8);
+        assert_eq!(content.cells[0].point, Point { line: 0, column: 0 });
+        assert_eq!(content.cells[0].cell.character(), 'h');
+        assert_eq!(content.cells[1].cell.character(), 'i');
+        assert_eq!(content.cursor.point, Point { line: 0, column: 2 });
+        assert_eq!(content.cursor_char, ' ');
+        assert_eq!((content.columns, content.screen_lines), (4, 2));
+        assert_eq!(content.total_lines, 2);
+        assert!(content.mode.contains(Modes::SHOW_CURSOR));
+    }
+
+    #[test]
+    fn a_resize_changes_the_cell_grid() {
+        let (mut backend, _queue) = backend(4, 2);
+
+        backend.resize(8, 3);
+        let content = backend.content(bounds(), &Content::default());
+
+        assert_eq!((content.columns, content.screen_lines), (8, 3));
+        assert_eq!(content.cells.len(), 24);
+    }
+
+    #[test]
+    fn alternate_scroll_is_reported_in_the_modes() {
+        let (mut backend, _queue) = backend(4, 2);
+        assert!(
+            backend
+                .content(bounds(), &Content::default())
+                .mode
+                .contains(Modes::ALTERNATE_SCROLL)
+        );
+
+        backend.set_alternate_scroll(AlternateScroll::Off);
+        assert!(
+            !backend
+                .content(bounds(), &Content::default())
+                .mode
+                .contains(Modes::ALTERNATE_SCROLL)
+        );
+    }
+
+    #[test]
+    fn colours_and_attributes_reach_the_cells() {
+        let (mut backend, queue) = backend(4, 2);
+        queue.feed(b"\x1b[1;31mx");
+        backend.pump();
+
+        let content = backend.content(bounds(), &Content::default());
+        let cell = &content.cells[0];
+
+        assert_eq!(cell.character(), 'x');
+        assert!(cell.is_bold());
+        assert_eq!(cell.foreground(), Color::Indexed(1));
+    }
+
+    #[test]
+    fn a_wide_character_keeps_its_spacer() {
+        let (mut backend, queue) = backend(4, 1);
+        queue.feed("漢".as_bytes());
+        backend.pump();
+
+        let content = backend.content(bounds(), &Content::default());
+
+        assert_eq!(content.cells[0].character(), '漢');
+        assert!(content.cells[1].is_wide_char_spacer());
+        assert_eq!(content.cursor.point.column, 2);
+    }
+
+    #[test]
+    fn a_hidden_cursor_is_reported_as_hidden() {
+        let (mut backend, queue) = backend(4, 2);
+        queue.feed(b"\x1b[?25l");
+        backend.pump();
+
+        let content = backend.content(bounds(), &Content::default());
+
+        assert_eq!(content.cursor.shape, CursorShape::Hidden);
+        assert!(!content.mode.contains(Modes::SHOW_CURSOR));
+    }
+}

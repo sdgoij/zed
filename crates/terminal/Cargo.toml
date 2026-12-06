@@ -12,6 +12,10 @@ test-support = [
     "settings/test-support",
 ]
 
+# Winter behind the terminal, off until the migration reaches its flip.
+# See crates/terminal/DESIGN-winter.md.
+winter-backend = ["dep:winter"]
+
 [lints]
 workspace = true
 
@@ -43,8 +47,9 @@ thiserror.workspace = true
 url.workspace = true
 util.workspace = true
 urlencoding.workspace = true
+unicode-width.workspace = true
 vte.workspace = true
-winter.workspace = true
+winter = { workspace = true, optional = true }
 parking_lot.workspace = true
 polling.workspace = true
 percent-encoding.workspace = true
