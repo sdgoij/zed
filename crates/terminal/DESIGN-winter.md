@@ -13,11 +13,14 @@ Replace the terminal **emulator** in `crates/terminal` — the VT parser, screen
 input encoding, selection, search, links and marks — with the corresponding crates from
 [Winter](https://github.com/sdgoij/winter). Keep everything Zed adds around the emulator:
 
-- process and PTY ownership (shell detection, WSL, SSH/remote, tasks, headless eval, env vars,
-  activation scripts, serialization);
+- the editor-facing work: shell selection, WSL, SSH/remote, tasks, headless eval, env vars,
+  activation scripts, serialization;
 - GPUI painting in `crates/terminal_view` (the editor's own font stack, ligatures, fallbacks,
   theme, accessibility);
 - the terminal panel, tabs, breadcrumbs, keybindings and settings.
+
+The pty and child process were originally kept in Zed. They now live in Winter's
+`Session`/ConPTY as well (see "Process ownership lives in Winter").
 
 The recommended integration is Winter's **grid snapshot**, not Winter's software renderer:
 Zed continues to paint cells with GPUI, but the cells, attributes, cursor, selection, search
@@ -30,12 +33,32 @@ default features keep the three existing shells compiling unchanged. If upstream
 it, the fallback is a small fork; the core `term`, `buffer`, `vt`, `adapter`, `types` and
 `utils` crates are unaffected either way.
 
+## Status
+
+The emulator swap is complete on `feature/winter`: `alacritty_terminal` is gone, `winter_backend`
+projects `grid::Screen` into Zed's `Content`, and Winter's `Session` owns the pty and the child
+process. The feature flag and shadow mode described in earlier drafts no longer exist.
+
+Implemented:
+
+- `winter::embed::Engine` and the renderer-free accessors (Appendix D, PRs 1–7).
+- Projection of cells, attributes, cursor, modes, selection, scroll, links and search into the
+  existing `Content`; `terminal_view` is unchanged apart from reading Zed's own cell type.
+- `Session` spawns the client and carries the working directory and environment (`PtyCommand`),
+  and exposes the child's process id/handle for Zed's `PtyProcessInfo`.
+- Exit reporting comes from `TerminalEvent::Exited`. `Session` wakes the host when the child
+  exits because ConPTY never closes its output pipe (see "Exit reporting").
+- Zed's own cell type, replacing the borrowed `alacritty_terminal::term::cell::Cell`; OSC 8
+  hyperlinks are carried on the projected cell again.
+
+Remaining: the items in Appendix E.9, and a mainline proposal once the fork has more soak time.
+
 ## Why
 
-`crates/terminal/src/terminal.rs` is 6,538 lines and `alacritty.rs` is 1,262 lines of adapter
+`crates/terminal/src/terminal.rs` was 6,538 lines and `alacritty.rs` was 1,262 lines of adapter
 around a pinned fork of `alacritty_terminal`
 (`Cargo.toml`: `git = "https://github.com/zed-industries/alacritty"`). The adapter layer
-(`terminal.rs` plus `alacritty.rs`) carries a large amount of Zed-specific behaviour because
+(`terminal.rs` plus `alacritty.rs`) carried a large amount of Zed-specific behaviour because
 the emulator does not provide it directly: selection phases, vi mode, search ranges, hyperlink
 lookup and the `Content` projection that `terminal_view` consumes.
 
@@ -63,8 +86,8 @@ Goals:
    contrast correction and theme.
 3. Keep Zed's process layer: local shells, WSL, custom commands, remote collab terminals,
    task terminals, headless eval and persisted panes.
-4. Land incrementally and reversibly: both backends coexist behind a feature flag, and a
-   differential harness proves equivalence before the default flips.
+4. Land incrementally and reversibly: the backend seam and differential harness proved
+   equivalence before the default flipped. The flag and the old backend have since been removed.
 5. Leave the door open to Winter's pty/conhost layer later, without making it a prerequisite.
 
 Non-goals:
@@ -75,9 +98,9 @@ Non-goals:
 4. Moving remote terminals onto Winter's pty layer; a remote terminal is just another
    `Connection` implementation in this design.
 
-## Current state (Zed)
+## State before the swap (Zed)
 
-Data flow today:
+Data flow before the migration:
 
 ```mermaid
 flowchart LR
@@ -160,6 +183,10 @@ What it does **not** expose is exactly what a GPUI host needs:
 constructor requires a measured font, atlas settings, a shaper and a rasteriser even when the
 host supplies its own pixels.
 
+All of the gaps above are now closed: `Engine` exposes the snapshot, scroll, selection, search,
+links, modes, title, cwd, cursor and events; `render` is a feature; and `Control` (through
+`Engine`) takes a scrollback height.
+
 ## Options considered
 
 | Option | What it means | Why not / why |
@@ -175,86 +202,65 @@ Option C is the only one that satisfies all five goals.
 
 ```mermaid
 flowchart LR
-    Shell[Shell / remote / task] -->|bytes| ZedPty["Zed PTY layer: reader and notifier"]
-    ZedPty --> Conn["ZedConnection implementing winter::Connection"]
-    Conn --> Engine["winter::embed::Engine: Control plus View plus grid"]
-    Engine -->|"grid::Screen"| Adapter["Content adapter"]
+    Shell[Shell / remote / task] -->|PtyCommand| Session["winter::session::Session: pty, child, reader"]
+    Session -->|Connection| Engine["winter::embed::Engine: Control plus View plus grid"]
+    Engine -->|"grid::Screen"| Adapter["Zed projection (winter_backend)"]
     Adapter --> View[TerminalView]
     View --> Element["TerminalElement with GPUI painting"]
     Keys["GPUI keys, mouse, IME"] --> Input["Zed input mapping"]
     Input -->|"winter::input::Event or encoded bytes"| Engine
-    Engine -->|write / resize / close| Conn
-    Conn --> ZedPty
+    Engine -->|write / resize / close| Session
 ```
 
 ### Crate and module layout
 
-Keep both crates and the public `Terminal` API. Add an internal backend seam:
+Keep both crates and the public `Terminal` API. The emulator is behind one internal module:
 
 ```text
 crates/terminal/src/
-  terminal.rs          # Terminal entity, events, PTY event loop, Content projection
-  backend.rs           # internal EmulatorBackend trait + selection of backend
-  backend/alacritty.rs # existing adapter, behind a feature/flag, for rollback
-  backend/winter.rs    # WinterBackend: owns winter::embed::Engine
-  backend/winter/
-    content.rs         # grid::Screen -> Zed Content
-    input.rs           # GPUI Keystroke/MouseEvent -> winter::input::Event
-    connection.rs      # ZedConnection: impl winter::Connection over the PTY/remote
+  terminal.rs          # Terminal entity, events, pty event loop, Content projection
+  winter_backend.rs    # WinterBackend: owns winter::embed::Engine; Screen -> Content
+  hyperlinks.rs        # host link matcher (URLs and configured path regexes)
 ```
 
-`EmulatorBackend` is deliberately small and mirrors only what `Terminal` needs:
+`winter_backend::WinterBackend` is deliberately small and mirrors only what `Terminal` needs:
+feed/pump, resize, snapshot-to-`Content`, scroll, selection, search, links, vi, input, events.
+There is no `EmulatorBackend` trait: with one backend there is nothing to abstract over.
 
-```rust
-trait EmulatorBackend {
-    fn feed(&mut self, bytes: &[u8]);
-    fn resize(&mut self, columns: i32, rows: i32);
-    fn snapshot(&mut self) -> ScreenFacts;      // rows, cursor, modes, scroll, marks
-    fn scroll(&mut self, scroll: Scroll);
-    fn selection(&mut self) -> Option<SelectionFacts>;
-    fn find(&mut self, query: &str) -> Vec<MatchFacts>;
-    fn encode_key(&mut self, event: &KeyEvent) -> Option<Vec<u8>>;
-    fn encode_mouse(&mut self, event: &MouseEvent) -> Option<Vec<u8>>;
-    fn take_events(&mut self, now: Instant) -> Vec<BackendEvent>;
-}
-```
+### Process ownership lives in Winter
 
-The trait is not a public API; it exists so the differential harness and the feature flag can
-run both backends over the same byte streams.
-
-### PTY and process ownership stay in Zed
-
-The process layer is where Zed's product behaviour lives and where Winter is weakest for this
-host (remote terminals, task exit status, WSL, eval). Implement
-`winter::term_connection::Connection` in Zed instead of using Winter's `Session`:
-
-```rust
-struct ZedConnection {
-    output: Receiver<Vec<u8>>,   // filled by the existing reader / remote channel
-    input: PtySender,            // or a remote sender
-    resize: Box<dyn Fn(u16, u16) + Send>,
-    child: ChildHandle,
-}
-
-impl winter::term_connection::Connection for ZedConnection {
-    fn drain_into(&mut self, out: &mut Vec<u8>) -> bool { /* try_recv loop; ended? */ }
-    fn write(&mut self, bytes: &[u8]) -> io::Result<()> { self.input.notify(bytes) }
-    fn resize(&mut self, columns: i32, rows: i32) -> io::Result<()> { /* WindowSize */ }
-    fn exited(&mut self) -> bool { self.child.exited() }
-    fn close(&mut self) { self.child.kill(); }
-}
-```
+The process layer has moved into Winter: `TerminalBuilder` builds a
+`winter::session::PtyCommand` (program, arguments, working directory, environment) and calls
+`Session::spawn_with`, which creates the pty, starts the reader and returns the `Connection` the
+engine drains. Zed keeps what it needs from the process: `Session::process_id`,
+`master_fd()` (Unix) and `process_handle()` (Windows) feed `PtyProcessInfo`, which drives
+foreground-process reporting and title updates exactly as before.
 
 Consequences:
 
-- `TerminalBuilder` keeps choosing the shell, building env, deciding history size, resolving
-  remote/WSL/task behaviour and creating the PTY exactly as today.
-- `HeadlessTerminal` keeps its plain-subprocess path and feeds bytes to the same connection.
-- For phase 1 we keep `alacritty_terminal` solely for `tty::Pty` (the fork already carries the
-  platform fixes). A later, independent step can replace that with `portable-pty` or Winter's
-  `server::posix_pty`/ConPTY; this proposal does not require it.
-- `alacritty_terminal::Term` is no longer instantiated, so the emulation half of the fork is
-  retired even before the dependency is removed.
+- `TerminalBuilder` still chooses the shell, builds env, decides history size and resolves
+  remote/WSL/task behaviour; it no longer owns the pty.
+- `HeadlessTerminal` keeps its plain-subprocess path and feeds bytes to the same engine.
+- `alacritty_terminal` is gone. Zed's `Cell` is its own type; the projection fills it from
+  Winter's `TextAttribute` and the run's OSC 8 hyperlink.
+
+#### Exit reporting
+
+`Session` has no event channel of its own. The engine records `TerminalEvent::Exited { code }`
+when `Connection::exit_status`/`exited` says the client is gone, and `Terminal` turns that into
+`register_task_finished` (the same path a non-pty subprocess uses).
+
+On Windows this needed one addition to Winter: ConPTY keeps the output pipe open after the
+client exits, so a pump that only wakes on output would never report the exit. `Session::spawn_with`
+now waits on a duplicated process handle on its own thread and calls the host's `wake` when it
+is signalled; `Pty::duplicate_process_handle` and `server::pty::wait_for_exit` expose the handle.
+Zed then learns about the exit on the next pump, without polling.
+
+#### Signal mask
+
+Winter's `PtyCommand` has no signal-mask option. Zed captures the calling thread's mask and
+applies it around `Session::spawn_with` with `pthread_sigmask` so the client does not inherit the
+background executor's blocked signals and lose Ctrl-C. This is a candidate Winter option.
 
 ### Projection to `terminal_view`
 
@@ -360,6 +366,11 @@ an upstream parameter (see API change 4). Until then, keep Winter's default and 
 temporary behaviour change; do not silently ship a different limit.
 
 ## Proposed changes to Winter's embedding API
+
+> Implemented. The PR series in Appendix D landed these changes; the section is kept as the
+> record of the contract Zed depends on. Subsequent additions made while porting process
+> ownership: `PtyCommand` cwd/env/accessors, `Session::process_id`/`master_fd`/`process_handle`,
+> and the exit watcher (`Pty::duplicate_process_handle`, `server::pty::wait_for_exit`).
 
 The changes are additive. Default features keep the existing shells building; the three
 features that shells rely on (`pty`, `notifications`, `settings`) are untouched.
@@ -548,8 +559,8 @@ change every implementor.
 
 ## Migration plan
 
-Each phase is a mergeable PR with a clear exit criterion. The old backend stays available
-until phase 5.
+Each phase is a mergeable PR with a clear exit criterion. This is the plan as executed; the
+runtime flag and the old backend described below have since been removed.
 
 ### Phase 0 — Spike and upstream API (1–2 weeks)
 
@@ -688,25 +699,16 @@ Used as the parity gate for phases 2–4.
 - [ ] Pane serialization/restore and display-only output replacement
 - [ ] Sixel/kitty images (scope decision)
 
-## Appendix B — proposed `crates/terminal/Cargo.toml` additions
+## Appendix B — `crates/terminal/Cargo.toml` additions
 
 ```toml
 [dependencies]
 # Pinned while Winter is unpublished; path crates resolve inside the same repo.
-winter = { git = "https://github.com/sdgoij/winter", rev = "<pinned>", default-features = false }
-
-[features]
-# Winter is the default since phase 5.
-default = ["winter-backend"]
-# Existing feature untouched.
-test-support = [ ... ]
-# On by default; `--no-default-features` keeps alacritty as the escape hatch.
-winter-backend = ["dep:winter"]
+winter = { workspace = true, features = ["pty"] }
 ```
 
-`default-features = false` leaves out `pty`, `notifications` and `settings`; after the API
-proposal it also leaves out `renderer` and the `terminal_render` module. `alacritty_terminal`
-remains for `tty` during the migration and is removed (or narrowed to `tty`) in phase 5.
+The workspace pin keeps `default-features = false` and the terminal crate enables `pty`, which
+is what provides `Session`. `alacritty_terminal` and `polling` have been removed.
 
 ## Appendix C — references
 
@@ -714,7 +716,7 @@ remains for `tty` during the migration and is removed (or narrowed to `tty`) in 
 - Winter ADR 001 (workspace layering), 018 (egui first shell / crate boundaries),
   036 (`Control`/`Connection`/events), 080 (shells are crates), 082 (embedding surface),
   083 (frame server)
-- Zed `crates/terminal/src/terminal.rs`, `alacritty.rs`, `mappings/keys.rs`
+- Zed `crates/terminal/src/terminal.rs`, `winter_backend.rs`, `hyperlinks.rs`, `mappings/keys.rs`
 - Zed `crates/terminal_view/src/terminal_element.rs`, `terminal_view.rs`, `terminal_panel.rs`
 - Zed `crates/terminal/DESIGN-winter.md` (this document)
 
@@ -1003,10 +1005,15 @@ and a default shape that reaches `Engine::snapshot`.
 
 ## Appendix E — `ZedConnection` implementation sketch
 
+> Historical. This appendix records the first seam — Zed implementing
+> `winter::term_connection::Connection` over its own pty. Process ownership moved to Winter's
+> `Session` (see "Process ownership lives in Winter"), so `ZedConnection`, `CellMetrics` and the
+> reader loop below are gone. E.8 and E.9 are kept current.
+
 The goal is to keep Zed's process layer and satisfy Winter's `Connection` trait. This appendix
-is grounded in the current code: `open_pty` returns `alacritty_terminal::tty::Pty`
-(`crates/terminal/src/alacritty.rs`), `spawn_event_loop` currently builds an
-alacritty `EventLoop` around a `Term`, and `TerminalType::Pty` stores a `PtySender` plus
+is grounded in the code as it stood before the swap: `open_pty` returned
+`alacritty_terminal::tty::Pty` (`crates/terminal/src/alacritty.rs`), `spawn_event_loop` built an
+alacritty `EventLoop` around a `Term`, and `TerminalType::Pty` stored a `PtySender` plus
 `PtyProcessInfo` (`crates/terminal/src/terminal.rs`).
 
 ### E.1 What changes, what stays
@@ -1386,32 +1393,35 @@ Both paths become simpler:
 
 ### E.8 Tests
 
-- `a_drained_connection_appends_in_order_and_reports_the_end` — `ZedConnection` over a fake
-  queue; assert bytes and `ended`.
-- `a_resize_carries_the_last_cell_metrics` — set metrics, call `resize`, assert the command.
-- `a_close_asks_the_reader_to_stop_once` — assert one `Shutdown`.
-- A real-pty integration test per platform: run `printf`, assert the snapshot text; run
-  `stty size`, resize, assert the reply; run `exit 7`, assert `register_task_finished` receives
-  `7`. Mark environment-dependent cases `#[ignore]` and run them in `test-long`, per Winter's
-  and Zed's test rules.
-- A differential test: the same bytes through `AlacrittyBackend` and `WinterBackend`, compare
-  normalized `Content` (see the main testing section).
+Current coverage in `crates/terminal`:
+
+- `winter_backend` unit tests project bytes into cells, modes, cursor, vi, links and input
+  encoding (`fed_bytes_become_cells_and_a_cursor`, `mouse_reports_match_the_zed_encoder`, …).
+- The connection-level tests (`a_drained_connection_*`, `a_resize_carries_*`, `a_close_asks_*`)
+  moved to Winter with the connection itself.
+- Zed's real-pty tests (`test_basic_terminal`, `test_terminal_no_exit_on_spawn_failure`,
+  `test_kill_active_task_on_completed_task_is_noop`) exercise `Session`, exit reporting and task
+  completion end to end.
+- Winter's own suite covers the pty, the exit watcher (`an_exit_without_output_wakes_the_host`)
+  and the engine.
 
 ### E.9 Open issues
 
-- **ConPTY and kitty replies.** Winter's `Session` overrides `write_reply` because ConPTY
-  discards input APCs. Zed writes directly to `conin`; if kitty query replies are dropped on
-  Windows, `ZedConnection::write_reply` must re-encode them the way Winter's session does.
+- **Kitty replies.** Resolved by construction: Zed now writes through `Session::write_reply`,
+  which re-encodes input APCs for ConPTY.
 - **OSC 52 queries.** `take_clipboard_content` is the set path; a query needs a host callback
   and a reply write. Add it to Winter before claiming clipboard parity.
-- **Cells, modes, the selection and vi come from Winter.**
-  Under the feature `sync` builds `last_content` from `WinterBackend` — cells, cursor, modes,
-  the scroll facts and the painted selection — and mirrors alacritty's display offset into the
-  engine so both agree on the visible rows. Vi mode, its cursor, motions and the visual
-  selection all run on the engine (`Engine::toggle_vi_mode`, `vi_motion`, `vi_start_selection`,
-  `vi_extend_selection`); the painted cursor follows the vi cursor while vi is on. Selection
-  text is computed by `Engine::selection_text` on first request and cached. The gesture is
-  Winter's; hover is derived from the engine's link detection.
+- **Exit reporting.** Resolved: the engine emits `TerminalEvent::Exited`, and `Session` wakes the
+  host when the ConPTY client exits without producing output (a duplicated process handle watched
+  on its own thread).
+- **Signal mask.** Winter's `PtyCommand` has no signal-mask option; Zed applies the foreground
+  thread's mask around `Session::spawn_with`. Consider moving this into `PtyCommand`.
+- **Cells, modes, the selection and vi come from Winter.** `sync` builds `last_content` from
+  `WinterBackend` — cells, cursor, modes, the scroll facts and the painted selection. Vi mode,
+  its cursor, motions and the visual selection all run on the engine (`Engine::toggle_vi_mode`,
+  `vi_motion`, `vi_start_selection`, `vi_extend_selection`); the painted cursor follows the vi
+  cursor while vi is on. Selection text is computed by `Engine::selection_text` on first request
+  and cached. The gesture is Winter's; hover is derived from the engine's link detection.
 - **Vi blockwise selection is not ported.** `v` and `V` start simple and line visual selections
   on the engine, but a blockwise (`Ctrl-v`) selection has no `Engine` entry point because Zed
   does not use one.
@@ -1420,9 +1430,9 @@ Both paths become simpler:
   smart-case regex and maps the matches back to grid points, so regex and case behave as they did
   on alacritty. `find_in_rows` still answers literal queries for hosts that want that.
 - **Hyperlinks.** `Engine::link_at_with` resolves OSC 8 hyperlinks itself and hands the logical
-  line's text to a host matcher for URLs and the configurable `path_hyperlink_regexes`; the
-  hovered word and navigation target derive from that result. Alacritty remains a fallback for a
-  miss, which with the host matcher should only be a real absence of a link.
+  line's text to the host matcher for URLs and the configurable `path_hyperlink_regexes`; the
+  hovered word and navigation target derive from that result. The projection also copies each
+  run's OSC 8 hyperlink onto its cell, so the view underlines and click-opens them.
 - **Vi mode.** Ported. Under the feature, `toggle_vi_mode`, `vi_motion`, `vi_goto_point`,
   `vi_scroll` and `vi_extend_selection` drive Winter's own `ViCursor` — navigation,
   whitespace-word, bracket, paragraph and viewport motions, visual and linewise selection, and
@@ -1437,18 +1447,15 @@ Both paths become simpler:
   differential test holds the bytes equal to Zed's encoder with each modifier set. A multi-line
   wheel turn is sent one notch per event, and Zed's bytes remain the fallback when the engine
   declines an event.
-- **Default backend.** `winter-backend` is a default feature, so a normal build runs Winter;
-  `cargo build --no-default-features` keeps the alacritty emulation as the escape hatch for one
-  release. Both configurations stay covered: the terminal suite runs 146 tests with the default
-  and 114 with the old backend, and the differential tests run in the default (Winter) build.
+- **Default backend.** Winter is the only backend; `alacritty_terminal` is no longer a
+dependency. The terminal suite runs 96 tests.
 - **Focus, paste and alternate scroll.** `Engine::focus` reports changes and returns the bytes it
   sent, `Engine::paste` filters the clipboard text and adds the bracket frame, and a wheel turn on
   the alternate screen goes through `Engine::mouse`. Paste therefore applies Winter's filter
   (control codes dropped, line endings normalised to CR), a deliberate change from Zed's simpler
   one, and alternate scroll follows DECCKM (SS3 in application-cursor mode, CSI otherwise). Zed's
   bytes remain the fallback when the engine declines.
-- **Keyboard encoding.** Under the feature `try_keystroke` maps a GPUI keystroke to
-  `winter::input::Event` and lets `Engine::key` encode it, keeping the handled decision, the
+- **Keyboard encoding.** `try_keystroke` maps a GPUI keystroke to `winter::input::Event` and lets `Engine::key` encode it, keeping the handled decision, the
   input log and the cwd-boundary bookkeeping in Zed; a printable key still arrives through the
   text-input path. A few classes stay on `to_esc_str`: Shift+Enter, because Zed sends a line feed
   where Winter sends a carriage return; Ctrl+Alt on a character, which is an AltGr layer; and
