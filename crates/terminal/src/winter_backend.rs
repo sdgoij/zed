@@ -72,6 +72,11 @@ impl WinterBackend {
         self.engine.select_word_at(cell);
     }
 
+    /// The OSC 8 hyperlink or scheme URL under a screen cell.
+    pub(crate) fn link_at(&mut self, cell: (i32, i32)) -> Option<::winter::links::Link> {
+        self.engine.link_at(cell)
+    }
+
     pub(crate) fn set_simple_selection(
         &mut self,
         anchor: (i32, i32),

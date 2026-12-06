@@ -1751,6 +1751,10 @@ impl WinterShadow {
         self.backend.borrow_mut().set_selection(selection);
     }
 
+    fn link_at(&self, cell: (i32, i32)) -> Option<::winter::links::Link> {
+        self.backend.borrow_mut().link_at(cell)
+    }
+
     #[cfg(test)]
     fn select_word_at(&mut self, cell: (i32, i32)) {
         self.backend.borrow_mut().select_word_at(cell);
@@ -2235,6 +2239,10 @@ impl Terminal {
     }
 
     fn find_hyperlink_at_point(&mut self, point: Point) -> Option<HyperlinkMatch> {
+        #[cfg(feature = "winter-backend")]
+        if let Some(hyperlink) = self.winter_hyperlink(point) {
+            return Some(hyperlink);
+        }
         let term_lock = self.term.lock();
         find_from_terminal_point(
             &term_lock,
@@ -2242,6 +2250,31 @@ impl Terminal {
             &mut self.hyperlink_regex_searches,
             self.path_style,
         )
+    }
+
+    /// The OSC 8 hyperlink or scheme URL under a grid point, from the engine.
+    ///
+    /// Configurable path links are not ported yet, so a miss here still falls
+    /// back to alacritty's regex pass.
+    #[cfg(feature = "winter-backend")]
+    fn winter_hyperlink(&mut self, point: Point) -> Option<HyperlinkMatch> {
+        let display = self.last_content.display_offset as i32;
+        let cell = (point.column as i32, point.line + display);
+        let link = self.winter_shadow.as_mut()?.link_at(cell)?;
+        Some(HyperlinkMatch {
+            text: link.url,
+            is_url: true,
+            range: Range::new(
+                Point {
+                    line: point.line,
+                    column: link.start.max(0) as usize,
+                },
+                Point {
+                    line: point.line,
+                    column: link.end.max(0) as usize,
+                },
+            ),
+        })
     }
 
     fn update_selected_word(
@@ -5710,6 +5743,36 @@ mod tests {
 
                 assert_eq!(actual, expected, "{ty:?} {anchor:?}..{drag:?}");
             }
+        });
+    }
+
+    /// The engine's URL detection agrees with alacritty's for a plain URL; path
+    /// links still fall back to alacritty.
+    #[cfg(feature = "winter-backend")]
+    #[gpui::test]
+    async fn the_winter_url_hyperlink_matches_alacritty(cx: &mut TestAppContext) {
+        let (terminal, cx) = init_terminal_test_with_window(cx, b"see https://example.com now\r\n");
+        cx.run_until_parked();
+
+        cx.update_window_entity(&terminal, |terminal, _window, _cx| {
+            let point = Point { line: 0, column: 6 };
+            let winter = terminal.find_hyperlink_at_point(point).expect("a link");
+            assert!(winter.is_url);
+            assert_eq!(winter.text, "https://example.com");
+
+            let alacritty = {
+                let term = terminal.term.lock_unfair();
+                find_from_terminal_point(
+                    &term,
+                    point,
+                    &mut terminal.hyperlink_regex_searches,
+                    terminal.path_style,
+                )
+            }
+            .expect("alacritty finds the URL too");
+
+            assert_eq!(winter.text, alacritty.text);
+            assert_eq!(winter.range, alacritty.range);
         });
     }
 
