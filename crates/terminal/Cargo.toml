@@ -6,13 +6,16 @@ publish.workspace = true
 license = "GPL-3.0-or-later"
 
 [features]
+default = ["winter-backend"]
+
 test-support = [
     "collections/test-support",
     "gpui/test-support",
     "settings/test-support",
 ]
 
-# Winter behind the terminal, off until the migration reaches its flip.
+# Winter behind the terminal, on since the migration's flip. Disable default
+# features to keep the alacritty emulation as the escape hatch for one release.
 # See crates/terminal/DESIGN-winter.md.
 winter-backend = ["dep:winter"]
 

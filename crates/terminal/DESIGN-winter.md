@@ -696,9 +696,11 @@ Used as the parity gate for phases 2–4.
 winter = { git = "https://github.com/sdgoij/winter", rev = "<pinned>", default-features = false }
 
 [features]
+# Winter is the default since phase 5.
+default = ["winter-backend"]
 # Existing feature untouched.
 test-support = [ ... ]
-# New, off until phase 5.
+# On by default; `--no-default-features` keeps alacritty as the escape hatch.
 winter-backend = ["dep:winter"]
 ```
 
@@ -1435,6 +1437,10 @@ Both paths become simpler:
   differential test holds the bytes equal to Zed's encoder with each modifier set. A multi-line
   wheel turn is sent one notch per event, and Zed's bytes remain the fallback when the engine
   declines an event.
+- **Default backend.** `winter-backend` is a default feature, so a normal build runs Winter;
+  `cargo build --no-default-features` keeps the alacritty emulation as the escape hatch for one
+  release. Both configurations stay covered: the terminal suite runs 146 tests with the default
+  and 114 with the old backend, and the differential tests run in the default (Winter) build.
 - **Focus, paste and alternate scroll.** `Engine::focus` reports changes and returns the bytes it
   sent, `Engine::paste` filters the clipboard text and adds the bracket frame, and a wheel turn on
   the alternate screen goes through `Engine::mouse`. Paste therefore applies Winter's filter
