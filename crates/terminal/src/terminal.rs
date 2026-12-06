@@ -1760,6 +1760,10 @@ impl WinterShadow {
         self.backend.borrow_mut().write_bytes(bytes);
     }
 
+    fn key(&mut self, event: &::winter::input::Event) {
+        self.backend.borrow_mut().key(event);
+    }
+
     fn pump(&mut self) {
         self.backend.borrow_mut().pump();
     }
@@ -2808,8 +2812,10 @@ impl Terminal {
         cx.emit(Event::Wakeup);
     }
 
-    fn write_input(&mut self, input: impl Into<Cow<'static, [u8]>>) {
-        let input = input.into();
+    /// Records the side effects every input shares: a carriage return moves the
+    /// cwd boundary, and typing returns the view to the live screen without a
+    /// selection.
+    fn note_input(&mut self, input: &[u8]) {
         if !self.is_remote_terminal && input.contains(&b'\r') {
             let term = self.term.lock_unfair();
             self.pending_cwd_boundary = Some(Self::scrollback_position(
@@ -2822,8 +2828,26 @@ impl Terminal {
         self.events.push_back(InternalEvent::SetSelection(None));
         #[cfg(any(test, feature = "test-support"))]
         self.input_log.push(input.to_vec());
+    }
 
+    fn write_input(&mut self, input: impl Into<Cow<'static, [u8]>>) {
+        let input = input.into();
+        self.note_input(&input);
         self.write_to_pty(input);
+    }
+
+    /// Sends a keystroke the engine encodes, keeping the bookkeeping `input`
+    /// does for the bytes the old encoder would have produced.
+    #[cfg(feature = "winter-backend")]
+    fn send_key(&mut self, event: &::winter::input::Event, encoded: &[u8]) {
+        self.keyboard_input_sent = true;
+        self.complete_init_command_startup_handshake();
+        self.note_input(encoded);
+        #[cfg(any(test, feature = "test-support"))]
+        self.pty_write_log.borrow_mut().push(encoded.to_vec());
+        if let Some(shadow) = &mut self.winter_shadow {
+            shadow.key(event);
+        }
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -2966,16 +2990,26 @@ impl Terminal {
         }
 
         // Keep default terminal behavior
-        let esc = to_esc_str(keystroke, self.last_content.mode, option_as_meta);
-        if let Some(esc) = esc {
-            match esc {
-                Cow::Borrowed(string) => self.input(string.as_bytes()),
-                Cow::Owned(string) => self.input(string.into_bytes()),
-            };
-            true
-        } else {
-            false
+        let Some(esc) = to_esc_str(keystroke, self.last_content.mode, option_as_meta) else {
+            return false;
+        };
+
+        // The engine encodes the keys its vocabulary covers; a key it cannot
+        // spell, or one whose encoding Zed deliberately differs on, falls back
+        // to the bytes above.
+        #[cfg(feature = "winter-backend")]
+        if self.winter_shadow.is_some()
+            && let Some(event) = crate::winter_backend::key_event(keystroke)
+        {
+            self.send_key(&event, esc.as_bytes());
+            return true;
         }
+
+        match esc {
+            Cow::Borrowed(string) => self.input(string.as_bytes()),
+            Cow::Owned(string) => self.input(string.into_bytes()),
+        };
+        true
     }
 
     pub fn try_modifiers_change(
@@ -5975,6 +6009,28 @@ mod tests {
                 Point { line: 0, column: 3 }
             );
             assert_eq!(terminal.selection_text(), Some("hell"));
+        });
+    }
+
+    /// Special keys are encoded by the engine; the cases Zed deliberately
+    /// keeps for itself fall back to its own bytes.
+    #[cfg(feature = "winter-backend")]
+    #[gpui::test]
+    async fn a_keystroke_encodes_on_the_engine(cx: &mut TestAppContext) {
+        let terminal = init_terminal_test(cx, b"");
+
+        terminal.update(cx, |terminal, _| {
+            assert!(terminal.try_keystroke(&Keystroke::parse("ctrl-c").unwrap(), false));
+            assert!(terminal.keyboard_input_sent());
+            assert_eq!(terminal.take_pty_write_log(), vec![vec![0x03]]);
+
+            // Zed sends a line feed for Shift+Enter, so the engine is not used.
+            assert!(terminal.try_keystroke(&Keystroke::parse("shift-enter").unwrap(), false));
+            assert_eq!(terminal.take_pty_write_log(), vec![b"\n".to_vec()]);
+
+            // Ctrl+Alt on a character is an AltGr layer, also left to Zed.
+            assert!(terminal.try_keystroke(&Keystroke::parse("ctrl-alt-a").unwrap(), false));
+            assert_eq!(terminal.take_pty_write_log(), vec![b"\x1b\x01".to_vec()]);
         });
     }
 

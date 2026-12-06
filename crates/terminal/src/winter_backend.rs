@@ -11,6 +11,7 @@
 )]
 
 use alacritty_terminal::term::cell::{Cell as AlacrittyCell, Flags};
+use gpui::Keystroke;
 use unicode_width::UnicodeWidthChar;
 
 use winter::embed::Engine;
@@ -55,6 +56,10 @@ impl WinterBackend {
     /// backend takes what that produced rather than re-encoding a toolkit event.
     pub(crate) fn write_bytes(&mut self, bytes: &[u8]) {
         self.engine.write_bytes(bytes);
+    }
+
+    pub(crate) fn key(&mut self, event: &::winter::input::Event) {
+        self.engine.key(event);
     }
 
     /// Drops the history and lifts the cursor's line to the top.
@@ -295,6 +300,107 @@ impl WinterBackend {
     }
 }
 
+/// The Winter event for a GPUI keystroke, when Winter can spell it.
+///
+/// The caller routes a keystroke here only when `to_esc_str` already has a
+/// sequence for it, so a printable key still takes the text-input path. No
+/// codepoint is passed: every routed keystroke is a chord or a special key,
+/// and a codepoint would make Ctrl+Alt look like an AltGr layer.
+pub(crate) fn key_event(keystroke: &Keystroke) -> Option<::winter::input::Event> {
+    let key = key_of(&keystroke.key)?;
+
+    // Ctrl+Alt is an AltGr layer for a character key: the layout, not the
+    // terminal, decides the character, so leave it to Zed's encoder.
+    if matches!(
+        key,
+        ::winter::input::Key::Char(_) | ::winter::input::Key::Space
+    ) && keystroke.modifiers.control
+        && keystroke.modifiers.alt
+    {
+        return None;
+    }
+
+    // With Alt+Shift Zed appends the key's uppercased name, while Winter uses
+    // the layout's shifted character; they agree for letters but not for
+    // digits and punctuation, so leave those to Zed's encoder.
+    if let ::winter::input::Key::Char(character) = key
+        && keystroke.modifiers.alt
+        && keystroke.modifiers.shift
+        && !character.is_ascii_lowercase()
+    {
+        return None;
+    }
+
+    // Zed sends a line feed for Shift+Enter; Winter's legacy encoder sends a
+    // carriage return. Leave it to `to_esc_str` until Winter matches.
+    if key == ::winter::input::Key::Enter
+        && keystroke.modifiers.shift
+        && !keystroke.modifiers.control
+        && !keystroke.modifiers.alt
+        && !keystroke.modifiers.platform
+    {
+        return None;
+    }
+
+    Some(::winter::input::Event::Key {
+        key,
+        pressed: true,
+        repeat: false,
+        modifiers: ::winter::input::Modifiers {
+            shift: keystroke.modifiers.shift,
+            ctrl: keystroke.modifiers.control,
+            alt: keystroke.modifiers.alt,
+            command: keystroke.modifiers.platform,
+        },
+        virtual_key: 0,
+        scan_code: 0,
+        repeat_count: 1,
+        codepoint: None,
+    })
+}
+
+/// Maps GPUI's key name to Winter's key identity.
+fn key_of(name: &str) -> Option<::winter::input::Key> {
+    use ::winter::input::Key;
+
+    Some(match name {
+        "tab" => Key::Tab,
+        "escape" => Key::Escape,
+        "enter" => Key::Enter,
+        "backspace" | "back" => Key::Backspace,
+        "space" => Key::Space,
+        "home" => Key::Home,
+        "end" => Key::End,
+        "up" => Key::Up,
+        "down" => Key::Down,
+        "left" => Key::Left,
+        "right" => Key::Right,
+        "pageup" => Key::PageUp,
+        "pagedown" => Key::PageDown,
+        "insert" => Key::Insert,
+        "delete" => Key::Delete,
+        "clear" => Key::Clear,
+        name => {
+            if let Some(number) = name
+                .strip_prefix('f')
+                .and_then(|rest| rest.parse::<u8>().ok())
+            {
+                if (1..=24).contains(&number) {
+                    Key::Function(number)
+                } else {
+                    return None;
+                }
+            } else {
+                let mut characters = name.chars();
+                match (characters.next(), characters.next()) {
+                    (Some(character), None) => Key::Char(character),
+                    _ => return None,
+                }
+            }
+        }
+    })
+}
+
 /// Builds Zed's cells from the runs of one screen, in grid coordinates.
 fn project_cells(screen: &Screen, offset: i32) -> Vec<IndexedCell> {
     let capacity = (screen.width.max(0) * screen.height.max(0)) as usize;
@@ -503,7 +609,7 @@ fn cursor_shape(shape: CursorType) -> CursorShape {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{Bounds, px};
+    use gpui::{Bounds, Keystroke, px};
     use winter::term_connection::Queue;
 
     fn bounds() -> TerminalBounds {
@@ -667,6 +773,148 @@ mod tests {
 
         assert_eq!(selection.start, Point { line: 0, column: 0 });
         assert_eq!(selection.end, Point { line: 0, column: 2 });
+    }
+
+    #[test]
+    fn special_keys_encode_like_the_zed_encoder() {
+        use crate::mappings::keys::to_esc_str;
+
+        let keys = [
+            "tab",
+            "escape",
+            "enter",
+            "backspace",
+            "space",
+            "home",
+            "end",
+            "up",
+            "down",
+            "left",
+            "right",
+            "pageup",
+            "pagedown",
+            "insert",
+            "delete",
+            "a",
+            "A",
+            "z",
+            "Z",
+            "0",
+            "@",
+            "[",
+            "\\",
+            "]",
+            "^",
+            "_",
+            "?",
+            "f1",
+            "f2",
+            "f3",
+            "f4",
+            "f5",
+            "f6",
+            "f7",
+            "f8",
+            "f9",
+            "f10",
+            "f11",
+            "f12",
+            "f13",
+            "f14",
+            "f15",
+            "f16",
+            "f17",
+            "f18",
+            "f19",
+            "f20",
+        ];
+        let modifiers = |control: bool, alt: bool, shift: bool| gpui::Modifiers {
+            control,
+            alt,
+            shift,
+            platform: false,
+            function: false,
+        };
+        let modifier_sets = [
+            ("", modifiers(false, false, false)),
+            ("shift", modifiers(false, false, true)),
+            ("ctrl", modifiers(true, false, false)),
+            ("alt", modifiers(false, true, false)),
+            ("shift-ctrl", modifiers(true, false, true)),
+            ("shift-alt", modifiers(false, true, true)),
+            ("ctrl-alt", modifiers(true, true, false)),
+            ("shift-ctrl-alt", modifiers(true, true, true)),
+        ];
+        let modes = [
+            ("", Modes::NONE),
+            ("\x1b[?1h", Modes::APP_CURSOR),
+            ("\x1b[?20h", Modes::LINE_FEED_NEW_LINE),
+        ];
+
+        let mut failures = Vec::new();
+
+        for (setup, mode) in modes {
+            for (prefix, modifiers) in modifier_sets {
+                for key in keys {
+                    let name = if prefix.is_empty() {
+                        key.to_string()
+                    } else {
+                        format!("{prefix}-{key}")
+                    };
+                    let keystroke = Keystroke {
+                        modifiers,
+                        key: key.to_string(),
+                        key_char: None,
+                    };
+
+                    // A printed key is delivered by the text-input path, so
+                    // only the sequences Zed's encoder produces are compared.
+                    for option_as_meta in [false, true] {
+                        let Some(expected) = to_esc_str(&keystroke, mode, option_as_meta) else {
+                            continue;
+                        };
+                        let Some(event) = key_event(&keystroke) else {
+                            // The cases Zed keeps off the engine: its Shift+Enter
+                            // line feed, AltGr (Ctrl+Alt on a character), and
+                            // Alt+Shift on a non-letter, where the two encoders
+                            // disagree on the shifted character.
+                            let character = key.chars().next().filter(|_| key.chars().count() == 1);
+                            let alt_gr = modifiers.control && modifiers.alt && character.is_some();
+                            let layout_shift = modifiers.alt
+                                && modifiers.shift
+                                && character.is_some_and(|c| !c.is_ascii_lowercase());
+                            if name != "shift-enter" && !alt_gr && !layout_shift {
+                                failures.push(format!("{name}: no Winter event"));
+                            }
+                            continue;
+                        };
+
+                        let (mut backend, queue) = backend(20, 4);
+                        if !setup.is_empty() {
+                            queue.feed(setup.as_bytes());
+                            backend.pump();
+                        }
+                        backend.key(&event);
+
+                        let written = queue.take_written();
+                        let actual = String::from_utf8_lossy(&written);
+                        if actual != expected {
+                            failures.push(format!(
+                                "{name} with {setup:?}, option_as_meta={option_as_meta}: \
+                                 expected {expected:?}, got {actual:?}",
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+
+        assert!(
+            failures.is_empty(),
+            "{} mismatches:\n{}",
+            failures.len(),
+            failures.join("\n")
+        );
     }
 
     #[test]
