@@ -16,7 +16,7 @@ use unicode_width::UnicodeWidthChar;
 use winter::embed::Engine;
 use winter::grid::{RowSnapshot, Screen};
 use winter::term_connection::Connection;
-use winter::{CursorType, TextAttribute, TextColor};
+use winter::{CursorType, TextAttribute, TextColor, UnderlineStyle};
 
 use crate::terminal_settings::{AlternateScroll, CursorShape as SettingsCursorShape};
 use crate::{
@@ -46,6 +46,14 @@ impl WinterBackend {
 
     pub(crate) fn resize(&mut self, columns: i32, rows: i32) {
         self.engine.resize(columns, rows);
+    }
+
+    /// Sends bytes to the program.
+    ///
+    /// Zed encodes its keys and mouse reports itself (`mappings`), so the
+    /// backend takes what that produced rather than re-encoding a toolkit event.
+    pub(crate) fn write_bytes(&mut self, bytes: &[u8]) {
+        self.engine.write_bytes(bytes);
     }
 
     /// Tells the program whether the pane has focus (DECSET 1004).
@@ -263,8 +271,14 @@ fn flags(attribute: &TextAttribute) -> Flags {
     if attribute.is_reverse_video() {
         flags.insert(Flags::INVERSE);
     }
-    // Underline styles are not reachable: `TextAttribute::get_underline_style`
-    // returns `types::UnderlineStyle`, which winter does not re-export yet.
+    match attribute.get_underline_style() {
+        UnderlineStyle::NoUnderline => {}
+        UnderlineStyle::SinglyUnderlined => flags.insert(Flags::UNDERLINE),
+        UnderlineStyle::DoublyUnderlined => flags.insert(Flags::DOUBLE_UNDERLINE),
+        UnderlineStyle::CurlyUnderlined => flags.insert(Flags::UNDERCURL),
+        UnderlineStyle::DottedUnderlined => flags.insert(Flags::DOTTED_UNDERLINE),
+        UnderlineStyle::DashedUnderlined => flags.insert(Flags::DASHED_UNDERLINE),
+    };
     flags
 }
 
@@ -283,6 +297,15 @@ fn project_modes(engine: &Engine, screen: &Screen) -> Modes {
     }
     if input.line_feed {
         modes.insert(Modes::LINE_FEED_NEW_LINE);
+    }
+    if input.line_wrap {
+        modes.insert(Modes::LINE_WRAP);
+    }
+    if input.origin {
+        modes.insert(Modes::ORIGIN);
+    }
+    if input.insert {
+        modes.insert(Modes::INSERT);
     }
     if input.focus_event {
         modes.insert(Modes::FOCUS_IN_OUT);
@@ -311,8 +334,6 @@ fn project_modes(engine: &Engine, screen: &Screen) -> Modes {
     if engine.bracketed_paste() {
         modes.insert(Modes::BRACKETED_PASTE);
     }
-    // Winter's `InputModes` does not carry DECAWM, DECOM or IRM, so LINE_WRAP,
-    // ORIGIN and INSERT stay unset until the facade exposes them.
     modes
 }
 
@@ -453,5 +474,42 @@ mod tests {
 
         assert_eq!(content.cursor.shape, CursorShape::Hidden);
         assert!(!content.mode.contains(Modes::SHOW_CURSOR));
+    }
+
+    #[test]
+    fn an_underline_style_reaches_the_cell() {
+        let (mut backend, queue) = backend(4, 2);
+        queue.feed(b"\x1b[4:3mx");
+        backend.pump();
+
+        let content = backend.content(bounds(), &Content::default());
+
+        assert!(content.cells[0].has_undercurl());
+    }
+
+    #[test]
+    fn wrap_origin_and_insert_are_reported_in_the_modes() {
+        let (mut backend, queue) = backend(4, 2);
+        let modes = backend.content(bounds(), &Content::default()).mode;
+        assert!(modes.contains(Modes::LINE_WRAP));
+        assert!(!modes.contains(Modes::ORIGIN));
+        assert!(!modes.contains(Modes::INSERT));
+
+        queue.feed(b"\x1b[?7l\x1b[?6h\x1b[4h");
+        backend.pump();
+
+        let modes = backend.content(bounds(), &Content::default()).mode;
+        assert!(!modes.contains(Modes::LINE_WRAP));
+        assert!(modes.contains(Modes::ORIGIN));
+        assert!(modes.contains(Modes::INSERT));
+    }
+
+    #[test]
+    fn written_bytes_reach_the_program() {
+        let (mut backend, queue) = backend(4, 2);
+
+        backend.write_bytes(b"ls\r");
+
+        assert_eq!(String::from_utf8_lossy(&queue.written()), "ls\r");
     }
 }

@@ -1409,17 +1409,10 @@ Both paths become simpler:
   surgery in its adapter, which the design wants to avoid.
 - **Scrollback memory.** `Control::new_with_scrollback` (PR 4) is a prerequisite for honouring
   `TerminalSettings::max_scroll_history_lines`; until then the default is a visible change.
-- **Engine input methods.** `Engine` has the screen and its state but no `write`, `paste`, `key`
-  or `mouse`; `Surface` has them and delegates to `Control`. `WinterBackend` projects output and
-  modes but cannot send input until the engine exposes those four.
-- **Underline styles and `ColorType`.** `TextAttribute::get_underline_style` returns
-  `types::UnderlineStyle` and `TextColor::get_type` returns `types::ColorType`; neither is
-  re-exported by `winter`. The projection maps colours through `is_default`/`is_rgb` and leaves
-  underlines unset until the facade exposes them (or gains an `is_underlined` accessor).
-- **DECAWM, DECOM and IRM.** `types::InputModes` carries the input flags but not the line-wrap,
-  origin or insert modes, so `Content.mode` cannot set `LINE_WRAP`, `ORIGIN` or `INSERT`. A
-  `Terminal::modes()` (or a wider `InputModes`) closes the gap.
 - **Per-cell granularity.** `grid::RunSnapshot` gives a run's text and its cell count, so the
   projection rebuilds cell boundaries from Unicode widths: combining marks attach to the cell
   before them and a wide character gets a spacer after it. A snapshot with per-cell entries
   would remove the reconstruction.
+- **Images and hyperlink hover.** `Content.images` and `Content.last_hovered_word` are not
+  projected; sixel/kitty bands and the hovered-word range are still Zed's to derive or Winter's
+  to expose.
