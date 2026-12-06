@@ -1402,11 +1402,13 @@ Both paths become simpler:
   Windows, `ZedConnection::write_reply` must re-encode them the way Winter's session does.
 - **OSC 52 queries.** `take_clipboard_content` is the set path; a query needs a host callback
   and a reply write. Add it to Winter before claiming clipboard parity.
-- **Shadow mode is display-only so far.** `Engine` is `Send` on the pinned revision, so
-  `Terminal` holds a `WinterBackend` and display-only output is fed to both emulators, with a
-  differential test comparing them. The pty path's bytes never pass through Zed's code today,
-  so shadowing it needs the reader swap (E.3) first; search still uses `SearchHandle` rather
-  than moving the engine to a background task.
+- **Shadow mode covers both paths.** With `winter-backend`, the pty reader is `ZedConnection`'s
+  (the alacritty event loop is the fallback), every chunk is teed to the engine and to the
+  alacritty term through an `Output` event, and the engine answers the program's queries so
+  the shadow parser cannot reply twice. Display-only terminals are fed the same way, and a
+  differential test compares the projection with alacritty on the same bytes. `last_content`
+  still comes from `make_content` over the alacritty term, so switching `sync` to
+  `WinterBackend` is the next slice.
 - **Editor operations.** `clear_saved_screen`, `shrink_to_used`, alternate-scroll and default
   cursor style are Winter additions (PR 7); without them Zed keeps a small amount of buffer
   surgery in its adapter, which the design wants to avoid.

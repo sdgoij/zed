@@ -64,6 +64,8 @@ use gpui::{
 
 #[cfg(not(windows))]
 use crate::alacritty::current_child_signal_mask;
+#[cfg(not(feature = "winter-backend"))]
+use crate::alacritty::spawn_event_loop;
 use crate::alacritty::{
     AlacrittyCell, AlacrittyGridIterator, AlacrittyHyperlink, AlacrittySearch, AlacrittyTerm,
     AlacrittyTermConfig, AlacrittyTermLock, HyperlinkMatch, OutputParser, PtySender, RegexSearches,
@@ -72,10 +74,9 @@ use crate::alacritty::{
     full_content_range, history_size, last_non_empty_lines, make_content, new_term, open_pty,
     palette_color, pty_options, pty_term_config, renderable_cells, resize, screen_lines,
     scroll_display, scroll_to_point, search_matches, selection_text, set_default_cursor_style,
-    set_selection as set_term_selection, shrink_to_used, spawn_event_loop,
-    toggle_vi_mode as toggle_term_vi_mode, total_lines, update_selection as update_term_selection,
-    update_selection_to_vi_cursor, update_vi_cursor_for_scroll, used_lines, vi_goto_point,
-    vi_motion,
+    set_selection as set_term_selection, shrink_to_used, toggle_vi_mode as toggle_term_vi_mode,
+    total_lines, update_selection as update_term_selection, update_selection_to_vi_cursor,
+    update_vi_cursor_for_scroll, used_lines, vi_goto_point, vi_motion,
 };
 use crate::mappings::colors::to_vte_rgb;
 use crate::mappings::keys::to_esc_str;
@@ -734,6 +735,9 @@ pub(crate) enum TerminalBackendEvent {
     Bell,
     Exit,
     ChildExit(ExitStatus),
+    /// Raw bytes the pty produced, for the shadow emulator (DESIGN-winter.md).
+    #[cfg(feature = "winter-backend")]
+    Output(Vec<u8>),
 }
 
 impl fmt::Debug for TerminalBackendEvent {
@@ -752,6 +756,8 @@ impl fmt::Debug for TerminalBackendEvent {
             Self::Bell => f.write_str("Bell"),
             Self::Exit => f.write_str("Exit"),
             Self::ChildExit(status) => write!(f, "ChildExit({status})"),
+            #[cfg(feature = "winter-backend")]
+            Self::Output(bytes) => write!(f, "Output({} bytes)", bytes.len()),
         }
     }
 }
@@ -1029,7 +1035,7 @@ impl TerminalBuilder {
             subprocess: None,
             completion_tx: None,
             #[cfg(feature = "winter-backend")]
-            winter_shadow: Some(WinterShadow::new(
+            winter_shadow: Some(WinterShadow::new_display(
                 terminal_bounds,
                 cursor_shape,
                 alternate_scroll,
@@ -1239,6 +1245,8 @@ impl TerminalBuilder {
             // When `no_pty` is set (headless hosts), run the task as a plain
             // subprocess and pump its piped output into the same emulator the
             // PTY path would feed.
+            #[cfg(feature = "winter-backend")]
+            let mut winter_shadow: Option<WinterShadow> = None;
             let (terminal_type, subprocess) = if no_pty {
                 let (program, args) = match &shell_params {
                     Some(params) => (
@@ -1306,12 +1314,35 @@ impl TerminalBuilder {
                 let pty_info = PtyProcessInfo::new(ProcessIdGetter::from(&pty));
 
                 //And connect them together
-                let pty_tx =
-                    spawn_event_loop(term.clone(), events_tx, pty, pty_options.drain_on_exit)?;
+                #[cfg(feature = "winter-backend")]
+                let resources = {
+                    let metrics = Arc::new(crate::winter::CellMetrics::default());
+                    let (connection, _inject, reader) = crate::winter::ZedConnection::spawn(
+                        pty,
+                        metrics.clone(),
+                        events_tx,
+                        pty_options.drain_on_exit,
+                    )?;
+                    winter_shadow = Some(WinterShadow::new_pty(
+                        connection,
+                        metrics,
+                        TerminalBounds::default(),
+                        cursor_shape,
+                        alternate_scroll,
+                    ));
+                    PtyResources::Winter { _reader: reader }
+                };
+                #[cfg(not(feature = "winter-backend"))]
+                let resources = PtyResources::Active(spawn_event_loop(
+                    term.clone(),
+                    events_tx,
+                    pty,
+                    pty_options.drain_on_exit,
+                )?);
 
                 (
                     TerminalType::Pty {
-                        resources: PtyResources::Active(pty_tx),
+                        resources,
                         info: Arc::new(pty_info),
                     },
                     None,
@@ -1319,13 +1350,13 @@ impl TerminalBuilder {
             };
 
             let no_task = task.is_none();
-            let terminal = Terminal {
+            let mut terminal = Terminal {
                 task,
                 terminal_type,
                 subprocess,
                 completion_tx,
                 #[cfg(feature = "winter-backend")]
-                winter_shadow: None,
+                winter_shadow,
                 term,
                 term_config: config,
                 output_processor: None,
@@ -1513,7 +1544,20 @@ impl TerminalBuilder {
 /// Separates retained PTY process metadata from resources needed only while
 /// the terminal is live.
 enum PtyResources {
+    #[cfg_attr(
+        feature = "winter-backend",
+        allow(
+            dead_code,
+            reason = "the alacritty loop is the fallback until the feature is default"
+        )
+    )]
     Active(PtySender),
+    /// A Winter reader owns the pty; dropping the engine closes its command
+    /// channel and stops the thread.
+    #[cfg(feature = "winter-backend")]
+    Winter {
+        _reader: std::thread::JoinHandle<()>,
+    },
     Released,
 }
 
@@ -1533,42 +1577,103 @@ enum TerminalType {
 #[cfg(feature = "winter-backend")]
 struct WinterShadow {
     backend: crate::winter_backend::WinterBackend,
-    queue: ::winter::term_connection::Queue,
+    /// The queue a display-only terminal is fed through; a pty's bytes arrive
+    /// through the connection instead.
+    queue: Option<::winter::term_connection::Queue>,
+    /// The pty's cell size, which its resize needs and Winter's does not take.
+    metrics: Arc<crate::winter::CellMetrics>,
     cursor_shape: SettingsCursorShape,
     alternate_scroll: AlternateScroll,
 }
 
 #[cfg(feature = "winter-backend")]
 impl WinterShadow {
-    fn new(
+    fn new_display(
         bounds: TerminalBounds,
         cursor_shape: SettingsCursorShape,
         alternate_scroll: AlternateScroll,
     ) -> Self {
         let queue = ::winter::term_connection::Queue::default();
-        let mut backend = crate::winter_backend::WinterBackend::new(
+        let backend = Self::backend(
             Box::new(queue.clone()),
-            bounds.num_columns().max(1) as i32,
-            bounds.num_lines().max(1) as i32,
+            bounds,
+            cursor_shape,
+            alternate_scroll,
         );
-        backend.set_default_cursor_style(cursor_shape);
-        backend.set_alternate_scroll(alternate_scroll);
         Self {
             backend,
-            queue,
+            queue: Some(queue),
+            metrics: Arc::new(crate::winter::CellMetrics::default()),
             cursor_shape,
             alternate_scroll,
         }
     }
 
+    fn new_pty(
+        connection: crate::winter::ZedConnection,
+        metrics: Arc<crate::winter::CellMetrics>,
+        bounds: TerminalBounds,
+        cursor_shape: SettingsCursorShape,
+        alternate_scroll: AlternateScroll,
+    ) -> Self {
+        Self {
+            backend: Self::backend(Box::new(connection), bounds, cursor_shape, alternate_scroll),
+            queue: None,
+            metrics,
+            cursor_shape,
+            alternate_scroll,
+        }
+    }
+
+    fn backend(
+        connection: Box<dyn ::winter::term_connection::Connection>,
+        bounds: TerminalBounds,
+        cursor_shape: SettingsCursorShape,
+        alternate_scroll: AlternateScroll,
+    ) -> crate::winter_backend::WinterBackend {
+        let mut backend = crate::winter_backend::WinterBackend::new(
+            connection,
+            bounds.num_columns().max(1) as i32,
+            bounds.num_lines().max(1) as i32,
+        );
+        backend.set_default_cursor_style(cursor_shape);
+        backend.set_alternate_scroll(alternate_scroll);
+        backend
+    }
+
     fn feed(&mut self, bytes: &[u8]) {
-        self.queue.feed(bytes);
+        if let Some(queue) = &self.queue {
+            queue.feed(bytes);
+        }
+        self.pump();
+    }
+
+    fn pump(&mut self) {
         self.backend.pump();
+    }
+
+    fn resize(&mut self, bounds: TerminalBounds) {
+        self.metrics.set(
+            f32::from(bounds.cell_width).clamp(0., f32::from(u16::MAX)) as u16,
+            f32::from(bounds.line_height).clamp(0., f32::from(u16::MAX)) as u16,
+        );
+        self.backend.resize(
+            bounds.num_columns().max(1) as i32,
+            bounds.num_lines().max(1) as i32,
+        );
+    }
+
+    #[allow(
+        dead_code,
+        reason = "the shadow's differential test reads it; the switch will"
+    )]
+    fn content(&mut self, bounds: TerminalBounds, last: &Content) -> Content {
+        self.backend.content(bounds, last)
     }
 
     /// Throws the old screen away when the host replaces a display-only output.
     fn reset(&mut self, bounds: TerminalBounds) {
-        *self = Self::new(bounds, self.cursor_shape, self.alternate_scroll);
+        *self = Self::new_display(bounds, self.cursor_shape, self.alternate_scroll);
     }
 }
 
@@ -1779,6 +1884,13 @@ impl Terminal {
             TerminalBackendEvent::ChildExit(exit_status) => {
                 self.register_task_finished(Some(exit_status), cx);
             }
+            #[cfg(feature = "winter-backend")]
+            TerminalBackendEvent::Output(bytes) => {
+                let mut term = self.term.lock_unfair();
+                self.output_processor
+                    .get_or_insert_with(OutputParser::new)
+                    .advance(&mut term, &bytes);
+            }
         }
     }
 
@@ -1809,6 +1921,10 @@ impl Terminal {
                 } = &self.terminal_type
                 {
                     pty_tx.resize(new_bounds);
+                }
+                #[cfg(feature = "winter-backend")]
+                if let Some(shadow) = &mut self.winter_shadow {
+                    shadow.resize(new_bounds);
                 }
 
                 resize(term, new_bounds);
@@ -2263,10 +2379,17 @@ impl Terminal {
 
     /// Write the Input payload to the PTY, if applicable.
     /// (This is a no-op for display-only terminals.)
-    fn write_to_pty(&self, input: impl Into<Cow<'static, [u8]>>) {
+    fn write_to_pty(&mut self, input: impl Into<Cow<'static, [u8]>>) {
         let input = input.into();
         #[cfg(any(test, feature = "test-support"))]
         self.pty_write_log.borrow_mut().push(input.to_vec());
+        #[cfg(feature = "winter-backend")]
+        if matches!(&self.terminal_type, TerminalType::Pty { .. })
+            && let Some(shadow) = &mut self.winter_shadow
+        {
+            shadow.backend.write_bytes(&input);
+            return;
+        }
         if let TerminalType::Pty {
             resources: PtyResources::Active(pty_tx),
             ..
@@ -2566,6 +2689,10 @@ impl Terminal {
     }
 
     pub fn sync(&mut self, mode: MouseInputMode, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(feature = "winter-backend")]
+        if let Some(shadow) = &mut self.winter_shadow {
+            shadow.pump();
+        }
         let term = self.term.clone();
         let mut terminal = term.lock_unfair();
         //Note that the ordering of events matters for event processing
@@ -2601,7 +2728,7 @@ impl Terminal {
         last_non_empty_lines(&terminal, n)
     }
 
-    pub fn focus_in(&self) {
+    pub fn focus_in(&mut self) {
         if self.last_content.mode.contains(Modes::FOCUS_IN_OUT) {
             self.write_to_pty("\x1b[I".as_bytes());
         }
@@ -3225,11 +3352,8 @@ impl Terminal {
     /// Returns whether this terminal still owns its live PTY sender.
     pub fn has_active_pty_resources(&self) -> bool {
         matches!(
-            self.terminal_type,
-            TerminalType::Pty {
-                resources: PtyResources::Active(_),
-                ..
-            }
+            &self.terminal_type,
+            TerminalType::Pty { resources, .. } if !matches!(resources, PtyResources::Released)
         )
     }
 
@@ -3242,17 +3366,24 @@ impl Terminal {
         let TerminalType::Pty { resources, info } = &mut self.terminal_type else {
             return;
         };
-        let PtyResources::Active(pty_tx) = std::mem::replace(resources, PtyResources::Released)
-        else {
-            return;
-        };
         let info = info.clone();
+        let released = std::mem::replace(resources, PtyResources::Released);
 
         // The terminal is retained past the command, so drop the parse buffer's
         // reservation; `write_output` builds a new one if it is called again.
         self.output_processor = None;
 
-        pty_tx.shutdown();
+        match released {
+            PtyResources::Released => return,
+            #[cfg(feature = "winter-backend")]
+            PtyResources::Winter { .. } => {
+                // Dropping the engine closes the reader's command channel, which
+                // stops the thread; the reader handle falls with `released`.
+                self.winter_shadow = None;
+            }
+            PtyResources::Active(pty_tx) => pty_tx.shutdown(),
+        }
+
         info.terminate_child_process();
 
         let timer = self.background_executor.timer(Duration::from_millis(100));
@@ -5090,7 +5221,7 @@ mod tests {
             let bounds = terminal.last_content.terminal_bounds;
             let alacritty = make_content(&terminal.term.lock_unfair(), &terminal.last_content);
             let shadow = terminal.winter_shadow.as_mut().expect("a winter shadow");
-            let winter = shadow.backend.content(bounds, &terminal.last_content);
+            let winter = shadow.content(bounds, &terminal.last_content);
 
             assert_eq!(winter.cells.len(), alacritty.cells.len());
             for (winter_cell, alacritty_cell) in winter.cells.iter().zip(&alacritty.cells) {

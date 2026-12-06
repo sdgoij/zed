@@ -211,6 +211,13 @@ pub(super) fn new_term(
     Arc::new(FairMutex::new(term))
 }
 
+#[cfg_attr(
+    feature = "winter-backend",
+    allow(
+        dead_code,
+        reason = "the alacritty loop is the fallback until the feature is default"
+    )
+)]
 pub(super) fn spawn_event_loop(
     term: Arc<AlacrittyTermLock>,
     events_tx: UnboundedSender<PtyEvent>,

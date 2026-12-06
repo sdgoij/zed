@@ -290,7 +290,7 @@ fn run_reader(
         // possible when it exits, which is `drain_on_exit`.
         if let Some(ChildEvent::Exited(status)) = pty.next_child_event() {
             if drain_on_exit {
-                read_until_eof(pty, &mut bytes, output);
+                read_until_eof(pty, &mut bytes, output, events);
             }
             exit.mark_ended();
             let event = match status {
@@ -301,7 +301,7 @@ fn run_reader(
             return;
         }
 
-        read_available(pty, &mut bytes, output);
+        read_available(pty, &mut bytes, output, events);
         send(events, TerminalBackendEvent::Wakeup);
 
         if !queue.is_empty() {
@@ -330,11 +330,16 @@ fn run_reader(
 }
 
 /// Reads what the pty has, stopping at the first `WouldBlock`.
-fn read_available(pty: &mut tty::Pty, bytes: &mut [u8], output: &Sender<Vec<u8>>) {
+fn read_available(
+    pty: &mut tty::Pty,
+    bytes: &mut [u8],
+    output: &Sender<Vec<u8>>,
+    events: &UnboundedSender<PtyEvent>,
+) {
     loop {
         match pty.reader().read(bytes) {
             Ok(0) => break,
-            Ok(count) => deliver(output, &bytes[..count]),
+            Ok(count) => deliver(output, events, &bytes[..count]),
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             #[cfg(target_os = "linux")]
@@ -348,11 +353,16 @@ fn read_available(pty: &mut tty::Pty, bytes: &mut [u8], output: &Sender<Vec<u8>>
 }
 
 /// Reads to the end of the stream after the child exits.
-fn read_until_eof(pty: &mut tty::Pty, bytes: &mut [u8], output: &Sender<Vec<u8>>) {
+fn read_until_eof(
+    pty: &mut tty::Pty,
+    bytes: &mut [u8],
+    output: &Sender<Vec<u8>>,
+    events: &UnboundedSender<PtyEvent>,
+) {
     loop {
         match pty.reader().read(bytes) {
             Ok(0) => break,
-            Ok(count) => deliver(output, &bytes[..count]),
+            Ok(count) => deliver(output, events, &bytes[..count]),
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(_) => break,
         }
@@ -377,11 +387,16 @@ fn write_queue(pty: &mut tty::Pty, queue: &mut VecDeque<Vec<u8>>) -> io::Result<
     Ok(false)
 }
 
-/// Hands one read to the terminal, which may take it later than this frame.
-fn deliver(output: &Sender<Vec<u8>>, bytes: &[u8]) {
+/// Hands one read to the terminal and to the shadow emulator.
+///
+/// The engine drains the channel on its own; the `Output` event carries the
+/// same bytes to the alacritty term on the UI thread, which stays authoritative
+/// while the Winter projection is still being compared against it.
+fn deliver(output: &Sender<Vec<u8>>, events: &UnboundedSender<PtyEvent>, bytes: &[u8]) {
     if let Err(error) = output.try_send(bytes.to_vec()) {
         log::debug!("terminal output dropped: {error}");
     }
+    send(events, TerminalBackendEvent::Output(bytes.to_vec()));
 }
 
 /// Tells the terminal something happened.
