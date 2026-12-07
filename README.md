@@ -1,6 +1,14 @@
 > [!IMPORTANT]
 > Remove this line to confirm you've reviewed this PR before submitting.
 
+> [!NOTE]
+> This is a fork of [Zed](https://github.com/zed-industries/zed) that replaces
+> Zed's `alacritty_terminal`-based terminal emulation with
+> [Winter](https://github.com/sdgoij/winter), a terminal emulator written from
+> scratch. Aside from the terminal, it tracks upstream Zed. See
+> [`crates/terminal/DESIGN-winter.md`](./crates/terminal/DESIGN-winter.md) for the
+> design and migration history. This fork is not affiliated with Zed Industries.
+
 # Zed
 
 [![Zed](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/zed-industries/zed/main/assets/badge/v0.json)](https://zed.dev)
